@@ -405,6 +405,23 @@ fn typing_opens_completion_and_tab_replaces_the_whole_word(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn accepting_a_keyword_leaves_the_caret_after_a_space(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.with_demo_catalog(cx);
+    f.set("sele", 4..4, cx);
+    cx.simulate_input("c");
+    settle(cx);
+    assert!(f.menu(cx).is_some());
+    press(cx, "enter");
+    assert_eq!(f.text(cx), "select ");
+    assert_eq!(f.cursor(cx), "select ".len());
+    assert_eq!(f.menu(cx), None);
+    cx.simulate_input("*");
+    settle(cx);
+    assert_eq!(f.text(cx), "select *");
+}
+
+#[gpui::test]
 fn enter_inserts_before_the_rest_of_the_word(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);
     f.with_demo_catalog(cx);

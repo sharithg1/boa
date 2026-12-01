@@ -6,7 +6,9 @@
 
 use std::ops::Range;
 
-use boa_core::sql::{CompleteOptions, Completion, CompletionResult, Schema, complete};
+use boa_core::sql::{
+    CompleteOptions, Completion, CompletionKind, CompletionResult, Schema, complete,
+};
 
 /// Rows the popup shows before scrolling; PageUp / PageDown move this many - 1.
 pub const VISIBLE_ROWS: usize = 10;
@@ -66,6 +68,8 @@ pub fn moved(selected: usize, len: usize, step: Move) -> usize {
 /// What accepting `item` does (Workspace.tsx `accept`): replace `range`
 /// with `insert`, then put the caret at `caret`. Enter replaces from the
 /// word's start up to the caret (`whole` false); Tab replaces the whole word.
+/// A keyword is followed by a space so typing can go on: the caret steps over
+/// one already there, and none is added before `)`, `,` or `;`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Accept {
     pub range: Range<usize>,
@@ -75,19 +79,37 @@ pub struct Accept {
     pub reopen: bool,
 }
 
-pub fn accept(res: &CompletionResult, item: &Completion, caret: usize, whole: bool) -> Accept {
+pub fn accept(
+    sql: &str,
+    res: &CompletionResult,
+    item: &Completion,
+    caret: usize,
+    whole: bool,
+) -> Accept {
     let to = if whole { res.to } else { caret.max(res.from) };
+    let mut insert = item.insert.clone();
+    let mut caret = res.from + item.caret.unwrap_or(insert.len());
+    if item.kind == CompletionKind::Keyword && item.caret.is_none() {
+        match sql.get(to..).and_then(|rest| rest.chars().next()) {
+            Some(' ' | '\t') => caret += 1,
+            Some(')' | ',' | ';') => {}
+            _ => {
+                insert.push(' ');
+                caret += 1;
+            }
+        }
+    }
     Accept {
         range: res.from..to,
-        insert: item.insert.clone(),
-        caret: res.from + item.caret.unwrap_or(item.insert.len()),
-        reopen: item.insert.ends_with('.'),
+        reopen: insert.ends_with('.'),
+        insert,
+        caret,
     }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use boa_core::sql::{Column, CompletionKind, Constraint, ConstraintKind, ForeignRef, Table};
+    use boa_core::sql::{Column, Constraint, ConstraintKind, ForeignRef, Table};
 
     use super::*;
 
@@ -233,10 +255,10 @@ pub(crate) mod tests {
         let res = complete_at(sql, 16, &demo_schemas(), None, false).unwrap();
         assert_eq!((res.from, res.to), (14, 22));
         let item = res.items.iter().find(|c| c.label == "customers").unwrap();
-        let enter = accept(&res, item, 16, false);
+        let enter = accept(sql, &res, item, 16, false);
         assert_eq!(enter.range, 14..16);
         assert_eq!(enter.caret, 14 + "customers".len());
-        let tab = accept(&res, item, 16, true);
+        let tab = accept(sql, &res, item, 16, true);
         assert_eq!(tab.range, 14..22);
         assert!(!tab.reopen);
     }
@@ -249,7 +271,7 @@ pub(crate) mod tests {
             .iter()
             .find(|c| c.insert.starts_with("count("))
             .unwrap();
-        let a = accept(&res, count, 10, false);
+        let a = accept("select cou", &res, count, 10, false);
         assert_eq!(&a.insert, "count()");
         assert_eq!(a.caret, 7 + "count(".len(), "count(|)");
         let res = at("select * from bil|", false).unwrap();
@@ -259,6 +281,37 @@ pub(crate) mod tests {
             .find(|c| c.kind == CompletionKind::Schema)
             .unwrap();
         assert_eq!(schema.insert, "billing.");
-        assert!(accept(&res, schema, 17, false).reopen);
+        assert!(accept("select * from bil", &res, schema, 17, false).reopen);
+    }
+
+    #[test]
+    fn keywords_leave_the_caret_after_a_space() {
+        let keyword = |sql: &str| {
+            let pos = sql.find('|').unwrap();
+            let sql = sql.replace('|', "");
+            let res = complete_at(&sql, pos, &demo_schemas(), Some("public"), false).unwrap();
+            let item = res
+                .items
+                .iter()
+                .find(|c| c.kind == CompletionKind::Keyword)
+                .unwrap()
+                .clone();
+            let a = accept(&sql, &res, &item, pos, true);
+            let mut out = sql.clone();
+            out.replace_range(a.range.clone(), &a.insert);
+            out.insert(a.caret, '|');
+            out
+        };
+        // At the end: a space is added.
+        assert_eq!(keyword("sel|"), "select |");
+        // One already there: the caret steps over it.
+        assert_eq!(keyword("sel| *"), "select |*");
+        // Before a newline: added.
+        assert_eq!(keyword("sel|\nfrom t"), "select |\nfrom t");
+        // Before a closing paren: none.
+        assert_eq!(
+            keyword("select * from customers where id in (sel|)"),
+            "select * from customers where id in (select|)"
+        );
     }
 }

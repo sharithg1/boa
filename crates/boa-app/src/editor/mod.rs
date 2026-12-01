@@ -536,7 +536,7 @@ impl SqlEditor {
             return;
         };
         let cursor = self.state.read(cx).cursor();
-        let a = accept(&open.result, item, cursor, whole);
+        let a = accept(&self.text(cx), &open.result, item, cursor, whole);
         self.accepting = Some(a.insert.clone());
         self.state.update(cx, |state, cx| {
             let text = state.value();

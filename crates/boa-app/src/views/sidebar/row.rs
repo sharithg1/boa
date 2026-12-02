@@ -42,14 +42,20 @@ pub fn conn_state_label(state: &ConnState) -> &'static str {
 }
 
 /// The database's logo (PostgreSQL elephant, Redis), as DataGrip shows it,
-/// with the connection's state as a badge on the corner: green connected,
-/// pulsing amber connecting, red failed, none (and a dimmed logo) when
-/// offline. `cutout` is the surface colour behind it. (The connection
-/// colour shows in [`connection_tag`].)
+/// tinted in the connection's colour when it has one (else its brand
+/// colour), with the connection's state as a badge on the corner: green
+/// connected, pulsing amber connecting, red failed, none (and a dimmed logo)
+/// when offline. `cutout` is the surface colour behind it.
+///
+/// The colour is the connection's identity and the dot its state, so the
+/// colour goes on the logo rather than in a second dot that would read as a
+/// status.
 pub fn connection_icon(conn: &ConnInfo, cutout: Hsla, cx: &App) -> AnyElement {
     let p = cx.palette();
     let offline = matches!(conn.state, ConnState::Disconnected);
-    let server = db_logo(conn.kind, LOGO).when(offline, |i| i.opacity(0.55));
+    let server = db_logo(conn.kind, LOGO)
+        .when_some(conn.color, |i, c| i.text_color(rgb_color(c.rgb())))
+        .when(offline, |i| i.opacity(0.55));
     let badge = |bg: Hsla| {
         div()
             .absolute()
@@ -88,10 +94,10 @@ pub fn connection_icon(conn: &ConnInfo, cutout: Hsla, cx: &App) -> AnyElement {
 }
 
 /// ConnectionTag.tsx: the environment badge (`PROD`) in the connection
-/// colour (a dot in that colour when it has a colour but no environment),
-/// plus a lock when read-only. None when it has none of them.
+/// colour, plus a lock when read-only. None when it has neither. (A colour
+/// without an environment shows only on the logo: see [`connection_icon`].)
 pub fn connection_tag(conn: &ConnInfo, cx: &App) -> Option<Div> {
-    if conn.environment.is_none() && !conn.read_only && conn.color.is_none() {
+    if conn.environment.is_none() && !conn.read_only {
         return None;
     }
     let p = cx.palette();
@@ -111,17 +117,6 @@ pub fn connection_tag(conn: &ConnInfo, cx: &App) -> Option<Div> {
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(gpui::white())
                 .child(env.badge()),
-        );
-    }
-    if conn.environment.is_none()
-        && let Some(c) = conn.color
-    {
-        tag = tag.child(
-            div()
-                .flex_none()
-                .size(px(7.))
-                .rounded_full()
-                .bg(rgb_color(c.rgb())),
         );
     }
     if conn.read_only {

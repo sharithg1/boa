@@ -10,7 +10,9 @@
 //! [`GridEvent::PageRequested`], which the console fetches.
 
 use boa_core::grid::grid_edits::Editability;
-use boa_core::state::history::OutputEntry;
+use std::collections::HashSet;
+
+use boa_core::state::history::{OutputEntry, duration, outcome_label, sql_preview, to_record};
 use gpui::prelude::*;
 use gpui::{
     App, Context, Entity, EntityId, FontWeight, MouseButton, ScrollHandle, SharedString,
@@ -20,9 +22,10 @@ use gpui_component::Sizable as _;
 use gpui_component::spinner::Spinner;
 
 use super::ActiveDb;
-use super::chrome::{IconName, icon_button};
+use super::chrome::{IconName, icon, icon_button};
 use super::csv_export::{MenuSource, export_menu};
 use super::pager::{PagerState, pager};
+use super::query_history::{copy_sql, sql_text};
 use super::run_progress::run_bar;
 use crate::app_state::AppState;
 use crate::grid::{GridContent, GridEvent, ResultGrid};
@@ -55,6 +58,8 @@ pub struct BottomPanel {
     shown: Option<(EntityId, u64, usize)>,
     log_scroll: ScrollHandle,
     log_len: usize,
+    /// Output log lines unfolded to their whole statement (entry ids).
+    expanded: HashSet<u64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -87,6 +92,7 @@ impl BottomPanel {
             shown: None,
             log_scroll: ScrollHandle::new(),
             log_len: 0,
+            expanded: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -186,8 +192,20 @@ impl BottomPanel {
             .child(label)
     }
 
-    fn render_log(&self, lines: &[OutputLine], cx: &App) -> gpui::AnyElement {
-        let p = cx.palette();
+    /// Shows or hides an Output log line's statement and error details.
+    fn toggle_line(&mut self, id: u64, cx: &mut Context<Self>) {
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
+        cx.notify();
+    }
+
+    /// The Output log: one compact line per run (status, time, the
+    /// statement's first line or the error, rows · duration); a click
+    /// unfolds the whole statement, the server's detail and the error
+    /// position.
+    fn render_log(&self, lines: &[OutputLine], cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = cx.palette().clone();
         if lines.is_empty() {
             return div()
                 .flex()
@@ -201,66 +219,149 @@ impl BottomPanel {
         }
         let rows = lines.iter().rev().map(|line| {
             let h = &line.entry;
-            let time = time_of_day(h.at);
-            let pad = || div().flex_none().opacity(0.).child(format!("[{time}] "));
-            let source = h.source.clone().unwrap_or_else(|| h.database.clone());
-            div()
+            let id = h.id;
+            let open = self.expanded.contains(&id);
+            let failed = h.error.is_some();
+            let headline = match output_headline(h) {
+                Headline::Error(text) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(p.status_err_text)
+                    .child(text)
+                    .into_any_element(),
+                Headline::Note(text) => div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(p.soft)
+                    .child(text)
+                    .into_any_element(),
+                Headline::Sql { text, more } => div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .font_family(theme::MONO_FONT)
+                    .text_color(p.body)
+                    .child(sql_text(&text, if more { " …" } else { "" }, &p))
+                    .into_any_element(),
+            };
+            let status = if failed {
+                icon(IconName::CircleAlert, 14., p.status_err_text)
+            } else {
+                icon(IconName::CircleCheck, 14., p.status_ok)
+            };
+            let hover = p.hover;
+            let summary = div()
+                .id(("output-line", id as usize))
                 .flex()
-                .flex_col()
+                .items_center()
+                .gap(px(8.))
+                .h(px(LOG_ROW_HEIGHT))
+                .px(px(6.))
+                .rounded(theme::radius::MD)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_line(id, cx)))
+                .child(icon(
+                    if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    12.,
+                    p.quiet,
+                ))
+                .child(status)
                 .child(
                     div()
-                        .flex()
-                        .text_color(p.soft)
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(p.dim)
-                                .child(format!("[{time}] ")),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_color(p.quiet)
-                                .child(format!("{source}> ")),
-                        )
-                        .child(div().min_w_0().child(h.sql.clone())),
+                        .flex_none()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(theme::text::XS)
+                        .text_color(p.dim)
+                        .child(time_of_day(h.at)),
                 )
+                .child(headline)
                 .child(
                     div()
-                        .flex()
-                        .text_color(if h.error.is_some() {
-                            p.status_err_text
-                        } else {
-                            p.dim
-                        })
-                        .child(pad())
-                        .child(div().min_w_0().child(output_outcome(h))),
-                )
-                .when_some(h.detail.clone(), |d, detail| {
-                    d.child(
-                        div()
-                            .flex()
-                            .text_color(p.status_err_text.opacity(0.8))
-                            .child(pad())
-                            .child(div().min_w_0().child(detail)),
-                    )
-                })
-                .when_some(line.excerpt.clone(), |d, (text, caret)| {
-                    d.child(
-                        div()
-                            .flex()
-                            .text_color(p.status_err_text.opacity(0.8))
-                            .child(pad())
-                            .child(div().whitespace_nowrap().child(text)),
-                    )
+                        .flex_none()
+                        .pl(px(8.))
+                        .text_size(theme::text::XS)
+                        .text_color(p.dim)
+                        .child(output_meta(h)),
+                );
+            let details = open.then(|| {
+                let sql = h.sql.clone();
+                let source = match &h.source {
+                    Some(s) => format!("{s} · {}", h.database),
+                    None => h.database.clone(),
+                };
+                let mono_line = |text: String, color| {
+                    div()
+                        .font_family(theme::MONO_FONT)
+                        .text_size(theme::text::XS)
+                        .text_color(color)
+                        .child(text)
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .ml(px(LOG_DETAIL_INDENT))
+                    .mr(px(6.))
+                    .mb(px(6.))
+                    .pl(px(10.))
+                    .border_l_1()
+                    .border_color(p.border)
                     .child(
                         div()
                             .flex()
-                            .text_color(p.status_err_text)
-                            .child(pad())
-                            .child(div().whitespace_nowrap().child(caret)),
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(theme::text::XS)
+                            .text_color(p.faint)
+                            .child(div().min_w_0().truncate().child(source))
+                            .child(div().flex_1())
+                            .when(!sql.trim().is_empty(), |d| {
+                                d.child(
+                                    icon_button(
+                                        ("output-copy", id as usize),
+                                        IconName::Copy,
+                                        12.,
+                                        "Copy statement",
+                                        cx,
+                                    )
+                                    .on_click(move |_, _, cx| copy_sql(&sql, cx)),
+                                )
+                            }),
                     )
-                })
+                    .when(!h.sql.trim().is_empty(), |d| {
+                        d.child(
+                            div()
+                                .font_family(theme::MONO_FONT)
+                                .text_size(theme::text::XS)
+                                .line_height(theme::text::XS_LINE)
+                                .text_color(p.body)
+                                .child(sql_text(h.sql.trim(), "", &p)),
+                        )
+                    })
+                    .when(error_overflows(h), |d| {
+                        d.child(mono_line(output_outcome(h), p.status_err_text))
+                    })
+                    .when_some(h.detail.clone(), |d, detail| {
+                        d.child(mono_line(detail, p.status_err_text.opacity(0.8)))
+                    })
+                    .when_some(line.excerpt.clone(), |d, (text, caret)| {
+                        d.child(
+                            div()
+                                .whitespace_nowrap()
+                                .child(mono_line(text, p.status_err_text.opacity(0.8)))
+                                .child(mono_line(caret, p.status_err_text)),
+                        )
+                    })
+            });
+            div().flex().flex_col().child(summary).children(details)
         });
         div()
             .id("output-log")
@@ -268,13 +369,77 @@ impl BottomPanel {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&self.log_scroll)
-            .px(px(12.))
-            .py(px(8.))
-            .font_family(theme::MONO_FONT)
+            .px(px(6.))
+            .py(px(4.))
             .text_size(theme::text::SM)
-            .line_height(px(24.))
             .children(rows)
             .into_any_element()
+    }
+}
+
+/// Height of a collapsed Output log line.
+const LOG_ROW_HEIGHT: f32 = 26.;
+/// Where an unfolded line's details start: under its time (padding,
+/// chevron, gap, status icon, gap).
+const LOG_DETAIL_INDENT: f32 = 6. + 12. + 8. + 14. + 8. + 6.;
+
+/// What a collapsed Output log line leads with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Headline {
+    /// The error's first line.
+    Error(String),
+    /// What a non-statement entry did (`26 rows exported to …`).
+    Note(String),
+    /// The statement's first non-blank line; `more`: lines follow.
+    Sql { text: String, more: bool },
+}
+
+/// The lead of a collapsed Output log line: errors first, so they stand
+/// out; the statement itself is already in the editor and the history.
+pub fn output_headline(h: &OutputEntry) -> Headline {
+    let first_line = |s: &str| {
+        s.lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    };
+    if let Some(error) = h.error.as_deref().filter(|e| !e.trim().is_empty()) {
+        return Headline::Error(first_line(error));
+    }
+    if let Some(note) = h.note.as_deref().filter(|n| !n.trim().is_empty()) {
+        return Headline::Note(first_line(note));
+    }
+    let pv = sql_preview(&h.sql, 1);
+    Headline::Sql {
+        text: pv.text.trim().to_owned(),
+        more: pv.more,
+    }
+}
+
+/// The error is more than its collapsed line shows (more lines, or
+/// likely cut off), so the unfolded line repeats it whole.
+fn error_overflows(h: &OutputEntry) -> bool {
+    h.error
+        .as_deref()
+        .is_some_and(|e| e.trim().contains('\n') || e.chars().count() > 100)
+}
+
+/// The right-hand side of a collapsed Output log line: `1 row · 850 ms`,
+/// `100+ rows from 101 · 12 ms`, `3 affected · 1.2 s`; only the duration
+/// for errors and notes (none when it took none).
+pub fn output_meta(h: &OutputEntry) -> String {
+    let took = (h.ms > 0.).then(|| duration(h.ms));
+    if h.error.is_some() || h.note.is_some() {
+        return took.unwrap_or_default();
+    }
+    let mut outcome = outcome_label(&to_record(h, String::new()));
+    if let Some(offset) = h.offset.filter(|o| *o > 0.) {
+        outcome.push_str(&format!(" from {}", offset as i64 + 1));
+    }
+    match took {
+        Some(t) => format!("{outcome} · {t}"),
+        None => outcome,
     }
 }
 
@@ -588,5 +753,59 @@ mod tests {
         let mut e = entry();
         e.note = Some("26 rows exported to /tmp/x.csv".into());
         assert_eq!(output_outcome(&e), "26 rows exported to /tmp/x.csv");
+    }
+
+    #[test]
+    fn collapsed_lines_lead_with_the_error_or_the_first_line() {
+        let mut e = entry();
+        e.sql = "\n  select id,\n  name\nfrom t\n".into();
+        assert_eq!(
+            output_headline(&e),
+            Headline::Sql {
+                text: "select id,".into(),
+                more: true
+            }
+        );
+        e.sql = "select 1".into();
+        assert_eq!(
+            output_headline(&e),
+            Headline::Sql {
+                text: "select 1".into(),
+                more: false
+            }
+        );
+        e.error = Some("Prod is not connected\nsecond line".into());
+        assert_eq!(
+            output_headline(&e),
+            Headline::Error("Prod is not connected".into())
+        );
+        let mut e = entry();
+        e.note = Some("26 rows exported to /tmp/x.csv".into());
+        assert_eq!(
+            output_headline(&e),
+            Headline::Note("26 rows exported to /tmp/x.csv".into())
+        );
+    }
+
+    #[test]
+    fn collapsed_lines_sum_up_rows_and_time() {
+        let mut e = entry();
+        e.rows = Some(1.);
+        e.ms = 1750.;
+        assert_eq!(output_meta(&e), "1 row · 1.8 s");
+        e.rows = Some(100.);
+        e.truncated = true;
+        e.offset = Some(100.);
+        e.ms = 12.;
+        assert_eq!(output_meta(&e), "100+ rows from 101 · 12 ms");
+        let mut e = entry();
+        e.affected = Some(3.);
+        assert_eq!(output_meta(&e), "3 affected · 12 ms");
+        e.affected = None;
+        assert_eq!(output_meta(&e), "done · 12 ms");
+        e.error = Some("boom".into());
+        assert_eq!(output_meta(&e), "12 ms");
+        e.ms = 0.;
+        assert_eq!(output_meta(&e), "");
     }
 }

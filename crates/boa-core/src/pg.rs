@@ -369,6 +369,27 @@ impl Pg {
         })
     }
 
+    /// The server's databases, read again on the default database's session
+    /// (databases are created and dropped while the connection is open).
+    pub async fn list_databases(&self, id: &str) -> CmdResult<Vec<String>> {
+        let database = self
+            .open
+            .lock()
+            .await
+            .get(id)
+            .map(|o| o.config.database.clone())
+            .ok_or_else(|| CmdError::code("not_connected", "Not connected"))?;
+        self.read(id, &database, |s| async move {
+            Ok(s.client
+                .query(DATABASES, &[])
+                .await?
+                .iter()
+                .map(|r| r.get(0))
+                .collect())
+        })
+        .await
+    }
+
     /// Connects (through a tunnel of its own), reads the version and disconnects.
     pub async fn test(config: &ConnConfig, password: Option<&str>) -> CmdResult<String> {
         let tunnel = match config.tunnel() {
@@ -1091,6 +1112,36 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         panic!("the killed session never closed");
+    }
+
+    /// A database created after the connect is listed when the list is
+    /// read again, and is gone from it once dropped (skipped without PGHOST).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_list_databases_sees_ones_created_after_the_connect() {
+        let Some((config, password)) = live_config() else {
+            eprintln!("PGHOST not set: skipping live Postgres test");
+            return;
+        };
+        let pg = Pg::default();
+        let info = pg.connect(config.clone(), password.clone()).await.unwrap();
+        let name = format!("boa_test_list_{}", std::process::id());
+        assert!(!info.databases.contains(&name));
+        let other = open_session(&config, password.as_deref(), &config.database, None)
+            .await
+            .unwrap();
+        let drop = format!("drop database if exists \"{name}\"");
+        other.client.batch_execute(&drop).await.unwrap();
+        other
+            .client
+            .batch_execute(&format!("create database \"{name}\""))
+            .await
+            .unwrap();
+        let listed = pg.list_databases("test").await;
+        other.client.batch_execute(&drop).await.unwrap();
+        assert!(listed.unwrap().contains(&name));
+        assert!(!pg.list_databases("test").await.unwrap().contains(&name));
+        let err = pg.list_databases("nope").await.unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("not_connected"));
     }
 
     /// Dropped sessions against a real server (skipped without PGHOST): a

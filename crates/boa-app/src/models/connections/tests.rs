@@ -31,6 +31,8 @@ struct Script {
     connects: VecDeque<Result<ConnectInfo, CmdError>>,
     connect_default: Option<Result<ConnectInfo, CmdError>>,
     connect_passwords: Vec<Option<String>>,
+    databases: Option<Result<Vec<String>, CmdError>>,
+    database_lists: usize,
     disconnects: usize,
     saves: Vec<(ConnConfig, Option<String>, bool)>,
     deletes: Vec<String>,
@@ -111,6 +113,12 @@ impl ConnApi for FakeApi {
             .pop_front()
             .or_else(|| s.ping_default.clone())
             .unwrap_or_else(ok_ping);
+        Box::pin(std::future::ready(r))
+    }
+    fn list_databases(&self, _: &str) -> ApiFuture<Vec<String>> {
+        let mut s = self.script();
+        s.database_lists += 1;
+        let r = s.databases.clone().unwrap_or_else(|| Ok(info().databases));
         Box::pin(std::future::ready(r))
     }
     fn disconnect(&self, _: &str) -> ApiFuture<()> {
@@ -1323,4 +1331,29 @@ mod live {
             "{err:?}"
         );
     }
+}
+
+// ── Refresh ───────────────────────────────────────────────────────────────
+
+#[gpui::test]
+fn refresh_re_reads_the_databases_created_since_the_connect(cx: &mut TestAppContext) {
+    let env = setup(cx, "connected");
+    let listed = || vec!["app".to_owned(), "new_one".to_owned()];
+    env.api.script().databases = Some(Ok(listed()));
+    env.conns.update(cx, |c, cx| c.refresh_databases("c1", cx));
+    cx.run_until_parked();
+    assert_eq!(env.conns.read_with(cx, |c, _| c.databases("c1")), listed());
+
+    // A failed read keeps the list; disconnected ones aren't asked.
+    env.api.script().databases = Some(Err(unreachable()));
+    env.conns.update(cx, |c, cx| c.refresh_databases("c1", cx));
+    cx.run_until_parked();
+    assert_eq!(env.conns.read_with(cx, |c, _| c.databases("c1")), listed());
+    assert_eq!(env.api.0.borrow().database_lists, 2);
+    env.conns.update(cx, |c, _| {
+        c.state.insert("c1".into(), ConnState::Disconnected);
+    });
+    env.conns.update(cx, |c, cx| c.refresh_databases("c1", cx));
+    cx.run_until_parked();
+    assert_eq!(env.api.0.borrow().database_lists, 2);
 }

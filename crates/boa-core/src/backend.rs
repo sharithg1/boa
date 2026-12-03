@@ -364,6 +364,19 @@ impl Backend {
         })
     }
 
+    /// The databases of an open Postgres connection, read again (the
+    /// explorer's Refresh: some were created or dropped since the connect).
+    /// Redis's are fixed while the server runs, so it has none to re-read.
+    pub fn list_databases(&self, id: &str) -> BackendTask<Vec<String>> {
+        let id = id.to_owned();
+        self.spawn(|i| async move {
+            if i.is_redis(&id) {
+                return Err(not_for_redis("Listing databases"));
+            }
+            i.pg.list_databases(&id).await
+        })
+    }
+
     /// Closes the connection's sessions (rolling back open transactions) and its tunnel.
     pub fn disconnect(&self, id: &str) -> BackendTask<()> {
         let id = id.to_owned();

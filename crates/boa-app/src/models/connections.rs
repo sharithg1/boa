@@ -158,6 +158,8 @@ pub trait ConnApi: 'static {
     fn test(&self, config: ConnConfig, password: Option<String>) -> ApiFuture<String>;
     fn connect(&self, id: &str, password: Option<String>) -> ApiFuture<ConnectInfo>;
     fn ping(&self, id: &str) -> ApiFuture<PingInfo>;
+    /// The databases of an open Postgres connection, read again.
+    fn list_databases(&self, id: &str) -> ApiFuture<Vec<String>>;
     fn disconnect(&self, id: &str) -> ApiFuture<()>;
 }
 
@@ -188,6 +190,9 @@ impl ConnApi for Backend {
     }
     fn ping(&self, id: &str) -> ApiFuture<PingInfo> {
         Box::pin(Backend::ping(self, id))
+    }
+    fn list_databases(&self, id: &str) -> ApiFuture<Vec<String>> {
+        Box::pin(Backend::list_databases(self, id))
     }
     fn disconnect(&self, id: &str) -> ApiFuture<()> {
         Box::pin(Backend::disconnect(self, id))
@@ -883,6 +888,47 @@ impl Connections {
         };
         for w in waiters {
             let _ = w.send(outcome.clone());
+        }
+        cx.notify();
+    }
+
+    /// Re-reads a connected Postgres connection's databases (the explorer's
+    /// Refresh): the list is otherwise the one of the connect, so databases
+    /// created since would never show. A failure keeps the list as it is
+    /// (the refreshed catalogs report a lost connection themselves).
+    pub fn refresh_databases(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else {
+            return;
+        };
+        if !self.is_connected(id) || self.get(id).is_none_or(|c| c.config.kind.is_redis()) {
+            return;
+        }
+        let call = api.list_databases(id);
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let result = call.await;
+            this.update(cx, |this, cx| match result {
+                Ok(databases) => this.set_databases(&id, databases, cx),
+                Err(e) => tracing::warn!("re-reading the databases of {id}: {}", e.message),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_databases(&mut self, id: &str, databases: Vec<String>, cx: &mut Context<Self>) {
+        let Some(ConnState::Connected {
+            databases: shown, ..
+        }) = self.state.get_mut(id)
+        else {
+            return;
+        };
+        if *shown == databases {
+            return;
+        }
+        shown.clone_from(&databases);
+        if let Some(info) = self.info.get_mut(id) {
+            info.databases = databases;
         }
         cx.notify();
     }

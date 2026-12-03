@@ -100,6 +100,9 @@ impl ConnApi for FakeApi {
             "Not connected",
         ))))
     }
+    fn list_databases(&self, _: &str) -> ApiFuture<Vec<String>> {
+        Box::pin(std::future::ready(Ok(info().databases)))
+    }
     fn disconnect(&self, _: &str) -> ApiFuture<()> {
         Box::pin(std::future::ready(Ok(())))
     }

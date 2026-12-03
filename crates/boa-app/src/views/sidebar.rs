@@ -1204,8 +1204,8 @@ pub fn new_console(cx: &mut App) {
     }
 }
 
-/// The toolbar's Refresh: re-reads the selected database, or connects its
-/// connection (Sidebar.tsx `refresh`).
+/// The toolbar's Refresh: re-reads the selected database and its
+/// connection's database list, or connects its connection (Sidebar.tsx `refresh`).
 pub fn refresh_active(cx: &mut App) {
     let Some(state) = AppState::try_global(cx).cloned() else {
         return;
@@ -1218,6 +1218,9 @@ pub fn refresh_active(cx: &mut App) {
         .read(cx)
         .is_connected(&active.connection_id)
     {
+        state
+            .connections
+            .update(cx, |c, cx| c.refresh_databases(&active.connection_id, cx));
         state.catalogs.update(cx, |c, cx| c.refresh(active, cx));
     } else {
         state
@@ -1226,11 +1229,14 @@ pub fn refresh_active(cx: &mut App) {
     }
 }
 
-/// A connection's Refresh: re-reads its loaded databases.
+/// A connection's Refresh: re-reads its database list and its loaded databases.
 pub fn refresh_connection(id: &str, cx: &mut App) {
     let Some(state) = AppState::try_global(cx).cloned() else {
         return;
     };
+    state
+        .connections
+        .update(cx, |c, cx| c.refresh_databases(id, cx));
     let keys: Vec<DbKey> = state
         .catalogs
         .read(cx)

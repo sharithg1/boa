@@ -418,6 +418,9 @@ fn running_on_a_closed_connection_says_so(cx: &mut TestAppContext) {
 struct RefusingApi;
 
 impl crate::models::connections::ConnApi for RefusingApi {
+    fn list_databases(&self, _: &str) -> crate::models::connections::ApiFuture<Vec<String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     fn list(
         &self,
     ) -> crate::models::connections::ApiFuture<Vec<boa_core::connections::SavedConnection>> {

@@ -5,8 +5,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # Release runs it on the release commit (pushed with a deploy key / as a tag,
-  # which run no CI of their own) and publishes only if it passes.
+  # Release runs it on the release commit (through its tag) and publishes only
+  # if it passes; the push of that commit to main skips the macOS job.
   workflow_call:
 
 concurrency:
@@ -49,14 +49,24 @@ jobs:
           tool: cargo-deny@0.22
       - run: cargo deny --locked check licenses
 
-  # Apple silicon: clippy and the full test suite, including the live Postgres
-  # tests. Service containers don't run on macOS runners, so Postgres 17 comes
-  # from Homebrew, set up like the local dev server (role boa/boa, superuser;
-  # TCP needs the password) and loaded with scripts/dev-fixtures.sh.
-  macos-arm64:
-    name: clippy + test (macOS arm64)
+  # The one macOS job: GitHub's hosted macOS (arm64) runners are scarce, and a
+  # job that waits too long for one is cancelled, so CI asks for a single
+  # runner. On Apple silicon: clippy and the full test suite, including the live
+  # Postgres tests, then the Intel build. Service containers don't run on macOS
+  # runners, so Postgres 17 comes from Homebrew, set up like the local dev
+  # server (role boa/boa, superuser; TCP needs the password) and loaded with
+  # scripts/dev-fixtures.sh.
+  #
+  # Skipped for the "Release vX.Y.Z" commit pushed to main by Cut release (or
+  # scripts/release.sh + push): Release runs this workflow on the same commit
+  # through its tag and publishes only if it passes.
+  macos:
+    name: macOS (clippy + test arm64, build x86_64)
+    if: >-
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+        startsWith(github.event.head_commit.message, 'Release v'))
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       PGHOST: localhost
       PGPORT: "5432"
@@ -65,11 +75,13 @@ jobs:
       PGDATABASE: boa_dev
     steps:
       - uses: actions/checkout@v4
-      - name: Rust (rust-toolchain.toml)
-        run: rustup toolchain install
+      - name: Rust (rust-toolchain.toml) + x86_64 target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
         with:
-          key: aarch64-apple-darwin
+          key: macos
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Postgres 17 (Homebrew)
@@ -100,29 +112,17 @@ jobs:
         if: failure()
         run: cat "$RUNNER_TEMP/postgres.log" || true
 
-  # Intel: cross-compiled on the arm64 runner (Intel macOS runners are being
-  # retired). Building every target proves the x86_64 build links; when the
-  # runner has Rosetta 2 the tests also run (no PGHOST: live tests skip).
-  macos-x86_64:
-    name: build (macOS x86_64)
-    runs-on: macos-15
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Rust (rust-toolchain.toml) + x86_64 target
-        run: |
-          rustup toolchain install
-          rustup target add x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: x86_64-apple-darwin
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: build (all targets)
+      # Intel: cross-compiled here (Intel macOS runners are being retired).
+      # Building every target proves the x86_64 build links; when the runner
+      # has Rosetta 2 the tests also run, without PGHOST (live tests skip: the
+      # arm64 run above covered them).
+      - name: build x86_64 (all targets)
+        if: ${{ !cancelled() }}
         run: cargo build --workspace --all-targets --locked --target x86_64-apple-darwin
-      - name: test (Rosetta 2, when available)
+      - name: test x86_64 (Rosetta 2, when available)
         run: |
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            cargo test --workspace --locked --target x86_64-apple-darwin
+            env -u PGHOST cargo test --workspace --locked --target x86_64-apple-darwin
           else
             echo "::notice::Rosetta 2 not available on this runner: x86_64 build only"
           fi

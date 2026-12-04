@@ -67,8 +67,8 @@ pub fn connection_color(config: &ConnConfig) -> Option<Hsla> {
     conn_tag::connection_color(environment(config), config.color.as_deref()).map(color_hsla)
 }
 
-/// ConnectionTag.tsx: the environment badge (`PROD`, white on the
-/// connection colour) and a lock when read-only; None when it has neither.
+/// ConnectionTag.tsx: the environment badge (`PROD`, white or, on the light
+/// ones, dark on the connection colour) and a lock when read-only; None when it has neither.
 pub fn connection_tag(config: &ConnConfig, cx: &App) -> Option<Div> {
     let env = environment(config);
     if env.is_none() && !config.read_only {
@@ -76,20 +76,21 @@ pub fn connection_tag(config: &ConnConfig, cx: &App) -> Option<Div> {
     }
     let p = cx.palette();
     let badge = env.map(|env| {
-        let bg = connection_color(config).unwrap_or_else(|| color_hsla(env.color()));
+        let color = conn_tag::connection_color(Some(env), config.color.as_deref())
+            .unwrap_or_else(|| env.color());
         div()
             .flex_none()
             .rounded(px(3.))
             .px(px(4.))
             .py(px(1.))
-            .bg(bg)
+            .bg(color_hsla(color))
             .font_family(theme::MONO_FONT)
             .text_size(px(9.5))
             .line_height(px(10.))
             // The source's `font-semibold`; GPUI's text renders heavier
             // than Chrome's, so one step lighter reads the same.
             .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(gpui::white())
+            .text_color(rgb(color.badge_text_rgb()))
             .child(env.badge())
     });
     let lock = config.read_only.then(|| icon(IconName::Lock, 12., p.dim));

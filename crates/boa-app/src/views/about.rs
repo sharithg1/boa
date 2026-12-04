@@ -4,7 +4,7 @@
 //! the build's commit date, "Check for Updates…" (or "Restart to Update"
 //! once an update is downloaded), "Copy version info" (Return copies, as
 //! the ↵ on the button says), and the update status line, all from
-//! [`boa_core::state::updates`] on the [`Updates`] model.
+//! [`crate::updater`] and [`kit::updater`] on the [`Updates`] model.
 //!
 //! Also the status bar's "Restart to update" pill ([`update_pill`]).
 //!
@@ -12,11 +12,6 @@
 
 use std::time::Duration;
 
-pub use boa_core::state::updates::{AppInfo, arch_label, version_info_text};
-use boa_core::state::updates::{
-    UpdateEvent, about_busy, about_status_line, about_version_line, release_date_label,
-    update_pill_label, update_pill_title,
-};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, FontWeight, Global,
@@ -25,6 +20,7 @@ use gpui::{
 };
 use gpui_component::spinner::Spinner;
 use gpui_component::{Icon, Root, Sizable as _};
+use kit::updater::{UpdateEvent, is_busy, release_date_label};
 
 use super::chrome::{IconName, WindowDrag};
 use crate::actions::CopyVersionInfo;
@@ -32,6 +28,8 @@ use crate::app_state::AppState;
 use crate::models::updates::is_ready;
 use crate::models::workspaces::now_ms;
 use crate::theme::{self, ActivePalette as _};
+pub use crate::updater::{AppInfo, version_info_text};
+use crate::updater::{about_status_line, about_version_line, update_pill_label, update_pill_title};
 
 /// The About window's size (updater.rs `inner_size(400.0, 330.0)`).
 pub const ABOUT_SIZE: (f32, f32) = (400., 330.);
@@ -265,7 +263,7 @@ impl Render for AboutView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let status = update_status(cx);
-        let busy = about_busy(status.as_ref());
+        let busy = is_busy(status.as_ref());
         let ready = is_ready(status.as_ref());
         let line = about_status_line(status.as_ref(), self.handed_over);
         let date = release_date_label(&self.info.commit_date, now_ms() as i64);

@@ -12,13 +12,13 @@ use boa_core::connections::{ConnConfig, Environment, SavedConnection};
 use boa_core::error::CmdError;
 use boa_core::state::guards::CloseAction;
 use gpui::{Entity, TestAppContext, VisualTestContext};
+use kit::platform::terminate::TerminateReply;
 
 use super::*;
 use crate::app_state::AppState;
 use crate::models::catalogs::DbKey;
 use crate::models::connections::{ConnState, ConnectionsEvent};
 use crate::models::console::Console;
-use crate::platform::terminate::TerminateReply;
 use crate::tests::{FAKE_CONNECTION, TempDir, init, open_main};
 use crate::views::guard_dialogs::{self, GuardAnswer, GuardDialog, GuardKind};
 use crate::views::tx_controls;

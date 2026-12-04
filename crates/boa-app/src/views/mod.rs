@@ -8,11 +8,13 @@
 //!   [`sidebar`] (Sidebar.tsx), [`workspace`] (Workspace.tsx: the console
 //!   or table tab), [`right_panel`] (RightPanel.tsx), [`bottom_panel`]
 //!   (BottomPanel.tsx: result tabs and the Output log), [`status_bar`]
-//!   (StatusBar.tsx), [`panel_resize`] (PanelResizeHandle.tsx), [`toasts`]
-//!   (Toasts.tsx), [`settings`] (SettingsView.tsx), [`command_palette`]
-//!   (CommandPalette.tsx), [`about`]
-//!   (AboutWindow.tsx), [`chrome`] (chrome.tsx, IconButton.tsx,
-//!   StatusDot.tsx).
+//!   (StatusBar.tsx), [`panel_resize`] (PanelResizeHandle.tsx),
+//!   [`settings`] (SettingsView.tsx), [`command_palette`]
+//!   (CommandPalette.tsx), [`about`] (AboutWindow.tsx), [`chrome`]
+//!   (chrome.tsx, IconButton.tsx, StatusDot.tsx: kit's pieces plus Boa's
+//!   icons).
+//! - Shared with Civet, in the `kit` crate: [`kit::toasts`] (Toasts.tsx),
+//!   [`kit::checkbox`] (checkbox.tsx), [`kit::chrome`].
 //! - Console pieces: [`statement_chooser`] (StatementChooser.tsx),
 //!   [`completion_popup`] (CompletionPopup.tsx), [`run_progress`]
 //!   (RunProgress.tsx), [`pager`] (Pager.tsx), [`tx_controls`] (TxControls.tsx).
@@ -20,7 +22,6 @@
 
 pub mod about;
 pub mod bottom_panel;
-pub mod checkbox;
 pub mod chrome;
 pub mod command_palette;
 pub mod completion_popup;
@@ -48,7 +49,6 @@ pub mod status_bar;
 pub mod table_edits;
 pub mod table_filter_bar;
 pub mod title_bar;
-pub mod toasts;
 pub mod tx_controls;
 pub mod value_editor;
 pub mod workspace;
@@ -56,11 +56,11 @@ pub mod workspace;
 use boa_core::connections::{Environment, SavedConnection};
 use boa_core::grid::conn_tag::Environment as EnvTag;
 use gpui::{App, Div, Hsla, SharedString};
+use kit::toasts::NewToast;
 
 use crate::app_state::AppState;
 use crate::models::catalogs::DbKey;
 use crate::models::connections::ConnState;
-use crate::models::toasts::NewToast;
 
 /// Toast key of the "not yet" notices, so they replace each other.
 pub const NOT_YET_TOAST: &str = "not-yet";

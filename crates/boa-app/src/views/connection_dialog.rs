@@ -1018,7 +1018,7 @@ impl Render for ConnectionDialog {
             .items_center()
             .gap_x(px(20.))
             .gap_y(px(8.))
-            .child(super::checkbox::sized(
+            .child(kit::checkbox::sized(
                 check_box("save-password", "Save password", &p)
                     .checked(self.save_password)
                     .on_click(cx.listener(|this, on: &bool, _, cx| this.set_save_password(*on, cx))),
@@ -1031,7 +1031,7 @@ impl Render for ConnectionDialog {
                     } else {
                         "Sessions run with default_transaction_read_only = on: the server refuses writes"
                     }))
-                    .child(super::checkbox::sized(
+                    .child(kit::checkbox::sized(
                         check_box("read-only", "Read-only", &p)
                             .checked(self.cfg.read_only)
                             .on_click(cx.listener(|this, on: &bool, _, cx| this.set_read_only(*on, cx))),
@@ -1060,7 +1060,7 @@ impl Render for ConnectionDialog {
                     .tooltip(super::chrome::tooltip(
                         "Connect through an SSH server, with the system ssh",
                     ))
-                    .child(super::checkbox::sized(
+                    .child(kit::checkbox::sized(
                         check_box("ssh-enabled", "SSH tunnel", &p)
                             .checked(ssh.enabled)
                             .on_click(
@@ -1258,10 +1258,10 @@ pub fn md_button(button: Button, label: &'static str) -> Button {
 }
 
 /// A labelled checkbox as the dialog's `Label` + `Checkbox`
-/// ([`super::checkbox::checkbox`]: a 16 px box, `gap-2`, text-sm
-/// `text-soft`); wrap it with [`super::checkbox::sized`].
+/// ([`kit::checkbox::checkbox`]: a 16 px box, `gap-2`, text-sm
+/// `text-soft`); wrap it with [`kit::checkbox::sized`].
 fn check_box(id: &'static str, label: &'static str, p: &Palette) -> Checkbox {
-    super::checkbox::checkbox(id, false, label, p)
+    kit::checkbox::checkbox(id, false, label, p)
 }
 
 /// Opens the connection dialog: `None` adds a data source (⌘O), `Some(id)`

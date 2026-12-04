@@ -1,5 +1,5 @@
 //! UI state logic ported from the Tauri app's `ui/src/state/*.ts` and
-//! `ui/src/lib/{history,updates}.ts`: pure functions and data types (plus small
+//! `ui/src/lib/history.ts`: pure functions and data types (plus small
 //! JSON-file helpers for the files that replace WebView localStorage). No GPUI.
 //! The GPUI entities in boa-app are built on these.
 
@@ -23,5 +23,3 @@ pub mod reconnect;
 pub mod session;
 /// Port of state/tx.ts.
 pub mod tx;
-/// Port of lib/updates.ts.
-pub mod updates;

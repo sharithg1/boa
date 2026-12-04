@@ -21,13 +21,13 @@ use gpui::{
 };
 use gpui_component::Icon;
 use gpui_component::scroll::Scrollbar;
+use kit::toasts::NewToast;
 
 use crate::views::chrome::IconName;
 
 use crate::actions::Dismiss;
 use crate::app_state::AppState;
 use crate::grid::ResultGrid;
-use crate::models::toasts::NewToast;
 use crate::theme::{self, ActivePalette as _, Palette};
 
 /// Key context of the viewer (Esc closes).

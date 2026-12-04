@@ -12,13 +12,13 @@ use gpui::{
 use gpui_component::Root;
 
 use boa_core::connections::{ConnConfig, SavedConnection};
+use kit::toasts::NewToast;
 
 use crate::app_state::AppState;
 use crate::models::catalogs::DbKey;
 use crate::models::connections::ConnState;
 use crate::models::layout::{self, PanelKind, SettingsPage};
 use crate::models::prefs::RightTab;
-use crate::models::toasts::{MAX_TOASTS, NewToast, Toasts};
 use crate::theme::Palette;
 use crate::views::about::{AboutView, AppInfo, version_info_text};
 use crate::views::root::RootView;
@@ -383,51 +383,6 @@ fn session_json_panel_flags_are_restored_and_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_toast_with_the_same_key_replaces_the_one_showing(cx: &mut TestAppContext) {
-    let toasts = cx.new(|_| Toasts::new());
-    let (a, b, a2) = toasts.update(cx, |t, cx| {
-        let a = t.push(NewToast::error("Connection lost").key("conn:1"), cx);
-        let b = t.push(NewToast::info("Copied"), cx);
-        let a2 = t.push(NewToast::success("Reconnected to Local").key("conn:1"), cx);
-        (a, b, a2)
-    });
-    assert_eq!(a, a2, "keeps its id");
-    assert_ne!(a, b);
-    toasts.read_with(cx, |t, _| {
-        assert_eq!(t.toasts().len(), 2);
-        assert_eq!(t.toasts()[0].title.as_ref(), "Reconnected to Local");
-        assert_eq!(t.toasts()[1].title.as_ref(), "Copied");
-    });
-    // The replacement restarted the TTL: both go after 6 s.
-    cx.executor().advance_clock(Duration::from_millis(5_900));
-    cx.run_until_parked();
-    toasts.read_with(cx, |t, _| assert_eq!(t.toasts().len(), 2));
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
-    toasts.read_with(cx, |t, _| assert!(t.toasts().is_empty()));
-
-    // At most five; the oldest goes. A toast without TTL stays.
-    toasts.update(cx, |t, cx| {
-        for i in 0..7 {
-            t.push_for(NewToast::info(format!("t{i}")), None, cx);
-        }
-    });
-    toasts.read_with(cx, |t, _| {
-        assert_eq!(t.toasts().len(), MAX_TOASTS);
-        assert_eq!(t.toasts()[0].title.as_ref(), "t2");
-    });
-    cx.executor().advance_clock(Duration::from_secs(60));
-    cx.run_until_parked();
-    toasts.read_with(cx, |t, _| assert_eq!(t.toasts().len(), MAX_TOASTS));
-    // Dismissing by key.
-    toasts.update(cx, |t, cx| {
-        t.push(NewToast::error("x").key("k"), cx);
-        t.dismiss_key("k", cx);
-        assert!(t.find_key("k").is_none());
-    });
-}
-
-#[gpui::test]
 fn toasts_render_in_the_main_window(cx: &mut TestAppContext) {
     let dir = TempDir::new("toast-view");
     init(cx, dir.path());
@@ -605,7 +560,7 @@ fn check_for_updates_reports_in_about(cx: &mut TestAppContext) {
         });
         let status = updates.read(cx).status().cloned();
         assert_eq!(
-            boa_core::state::updates::about_status_line(status.as_ref(), false).as_deref(),
+            crate::updater::about_status_line(status.as_ref(), false).as_deref(),
             Some(
                 format!(
                     "Update check failed: {}",

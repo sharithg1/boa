@@ -17,6 +17,7 @@ use boa_core::state::prefs::Scope;
 use boa_core::tx::TxState;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use gpui_component::WindowExt as _;
+use kit::toasts::ToastKind;
 
 use super::{active_preview, changes_label, discard_description, discard_title, preview_sql};
 use crate::app_state::AppState;
@@ -25,7 +26,6 @@ use crate::models::catalogs::{Catalog, DbKey};
 use crate::models::connections::ConnState;
 use crate::models::layout::PanelKind;
 use crate::models::table_tab::{TableNav, TableTab};
-use crate::models::toasts::ToastKind;
 use crate::tests::{FAKE_CONNECTION, TempDir, init, layout_open, open_main};
 use crate::views::root::RootView;
 use crate::views::table_filter_bar::{FilterField, TableFilterBar};

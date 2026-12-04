@@ -18,9 +18,10 @@ use std::io::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use boa_core::state::updates::UpdatePhase;
 use gpui::App;
+use kit::updater::{UpdatePhase, VerifiedUpdate};
 
+use super::BOA;
 use crate::app_state::AppState;
 
 fn log_line(msg: &str) {
@@ -42,7 +43,7 @@ fn log_line(msg: &str) {
 }
 
 /// The model's install step, logging each part.
-fn install_logged(verified: &super::VerifiedUpdate) -> Result<(), String> {
+fn install_logged(verified: &VerifiedUpdate) -> Result<(), String> {
     log_line(&format!(
         "installing the verified {} ({} bytes)",
         verified.version(),
@@ -52,14 +53,16 @@ fn install_logged(verified: &super::VerifiedUpdate) -> Result<(), String> {
         log_line(&format!("install failed: {e}"));
         e
     };
-    let app = super::current_bundle().map_err(|e| fail(e.to_string()))?;
-    super::install(verified, &app).map_err(|e| fail(e.to_string()))?;
+    let app = BOA.current_bundle().map_err(|e| fail(e.to_string()))?;
+    BOA.install(verified, &app)
+        .map_err(|e| fail(e.to_string()))?;
     log_line(&format!(
         "installed {} at {}",
         verified.version(),
         app.display()
     ));
-    super::schedule_relaunch(&app).map_err(|e| fail(format!("relaunch failed: {e}")))?;
+    BOA.schedule_relaunch(&app)
+        .map_err(|e| fail(format!("relaunch failed: {e}")))?;
     log_line("relaunch scheduled; quitting");
     Ok(())
 }

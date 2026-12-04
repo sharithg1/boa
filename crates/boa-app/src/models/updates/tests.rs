@@ -1,5 +1,5 @@
 //! The updates model end to end against a local feed and a THROWAWAY key
-//! (updater/tests.rs): check → download → verify → "Restart to update"
+//! (`kit::updater::test_support`): check → download → verify → "Restart to update"
 //! (pill, About window) → the open-transaction guard → install → quit;
 //! tampered downloads, broken feeds, and no network without an endpoint in
 //! debug builds.
@@ -8,16 +8,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use boa_core::state::guards::CloseAction;
-use boa_core::state::updates::{
-    INSTALL_FAILED_TITLE, about_status_line, update_pill_label, update_pill_title,
-};
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use kit::updater::test_support::{PAYLOAD, SIG_V, TEST_PUBKEY, manifest, serve};
 
 use super::*;
 use crate::models::catalogs::DbKey;
 use crate::models::transactions::TxState;
 use crate::tests::{FAKE_CONNECTION, TempDir, init, open_main};
-use crate::updater::tests::{PAYLOAD, SIG_V, TEST_PUBKEY, manifest, serve};
+use crate::updater::{
+    INSTALL_FAILED_TITLE, about_status_line, update_pill_label, update_pill_title,
+};
 use crate::views::guard_dialogs::{self, GuardAnswer, GuardKind};
 
 /// The version SIG_V was signed for (newer than this build).

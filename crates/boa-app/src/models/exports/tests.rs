@@ -9,10 +9,10 @@ use std::time::Duration;
 use boa_core::grid::csv::{CsvDelimiter, CsvOptions, to_csv};
 use boa_core::state::csv_export::{self as core, ExportSource};
 use gpui::TestAppContext;
+use kit::toasts::{Toast, ToastKind};
 
 use super::Exports;
 use crate::app_state::AppState;
-use crate::models::toasts::{Toast, ToastKind};
 use crate::tests::{FAKE_CONNECTION, TempDir, fake_connection, init};
 
 fn toasts(cx: &mut TestAppContext) -> Vec<Toast> {

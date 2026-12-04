@@ -16,10 +16,10 @@
 //! - `BOA_DEV_PALETTE=open|<query>`: see [`crate::views::command_palette::dev`].
 
 use gpui::App;
+use kit::toasts::{NewToast, ToastKind};
 
 use crate::app_state::AppState;
 use crate::models::layout::{PanelKind, SettingsPage};
-use crate::models::toasts::{NewToast, ToastKind};
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())

@@ -23,6 +23,7 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable as _, Sizable as _, WindowExt as _};
+use kit::toasts::NewToast;
 
 use super::chrome::{IconName, icon, kbd, tooltip};
 use super::workspace::tool_button;
@@ -30,7 +31,6 @@ use crate::app_state::AppState;
 use crate::editor::highlight::style_runs;
 use crate::grid::ResultGrid;
 use crate::models::table_tab::{TableTab, statements_text};
-use crate::models::toasts::NewToast;
 use crate::theme::{self, ActivePalette as _, Palette};
 
 /// The preview's width (`sm:max-w-3xl`).

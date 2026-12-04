@@ -43,6 +43,7 @@ use gpui::{
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
+use kit::toasts::NewToast;
 
 use self::tree::{ActiveTable, ConnInfo, Meta, Nav, NavKey, Node, NodeKind, ScopeBadge};
 use super::chrome::{self, IconName, WindowDrag, icon, icon_button, vsep};
@@ -54,7 +55,6 @@ use crate::models::catalogs::DbKey;
 use crate::models::connections::ConnState;
 use crate::models::exports::export_table;
 use crate::models::layout::{PanelKind, SettingsPage};
-use crate::models::toasts::NewToast;
 use crate::models::workspaces::TabKind;
 use crate::theme::{self, ActivePalette as _};
 

@@ -1,18 +1,19 @@
 //! [\`Updates\`]: update checks, the download and "Restart to update"
 //! (src/updater.rs, lib/updates.ts, GuardDialogs.tsx \`restartToUpdate\`) on
-//! boa-core's [\`Updater\`] state machine and the I/O in [\`crate::updater\`].
+//! [\`kit::updater\`] (the [\`Updater\`] state machine and the I/O), with Boa's
+//! settings from [\`crate::updater\`].
 //!
 //! - **Check** ([\`Updates::check\`]): GET \`latest.json\` and pick this Mac's
-//!   download ([\`updater::check\`]); a newer release is then **downloaded**
-//!   and **verified** against the embedded public key ([\`updater::download\`],
+//!   download ([\`UpdaterConfig::check\`]); a newer release is then **downloaded**
+//!   and **verified** against the embedded public key ([\`UpdaterConfig::download\`],
 //!   progress in [\`Updates::download_progress\`]). Only a verified download
 //!   becomes "ready": the About window and the status bar pill offer
 //!   "Restart to update".
 //! - **Restart** ([\`Updates::restart_to_update\`]): writes the session, asks
 //!   about open transactions in the main window like a quit
 //!   ([\`guard_dialogs::confirm_close_tx\`] with [\`CloseAction::Update\`]),
-//!   rolls them back, swaps the \`.app\` bundle ([\`updater::install\`]),
-//!   starts the relaunch helper ([\`updater::schedule_relaunch\`]) and quits.
+//!   rolls them back, swaps the \`.app\` bundle ([\`UpdaterConfig::install\`]),
+//!   starts the relaunch helper ([\`UpdaterConfig::schedule_relaunch\`]) and quits.
 //!   A failed install shows "Could not install the update" and can be
 //!   retried (the download is kept).
 //!
@@ -22,22 +23,25 @@
 //! [\`NOT_AVAILABLE\`]. Periodic checks ([\`Updates::start_periodic_checks\`])
 //! run in release builds only, unless \`BOA_NO_UPDATE_CHECK\` is set.
 //!
-//! [\`Updater\`]: boa_core::state::updates::Updater
+//! [\`Updater\`]: kit::updater::Updater
+//! [\`UpdaterConfig::check\`]: kit::updater::UpdaterConfig::check
+//! [\`UpdaterConfig::download\`]: kit::updater::UpdaterConfig::download
+//! [\`UpdaterConfig::install\`]: kit::updater::UpdaterConfig::install
+//! [\`UpdaterConfig::schedule_relaunch\`]: kit::updater::UpdaterConfig::schedule_relaunch
 //! [\`guard_dialogs::confirm_close_tx\`]: crate::views::guard_dialogs::confirm_close_tx
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use boa_core::state::guards::CloseAction;
-use boa_core::state::updates::{
-    self as core, AvailableUpdate, CheckStart, INSTALL_FAILED_TITLE, UpdateEvent, UpdatePhase,
-    Updater,
-};
 use futures::StreamExt as _;
 use gpui::{AppContext as _, Context, Task};
+use kit::updater::{
+    AvailableUpdate, CheckStart, UpdateEvent, UpdatePhase, Updater, VerifiedUpdate, current_arch,
+};
 
 use crate::app_state::AppState;
-use crate::updater::{self, UPDATE_ENDPOINT, VerifiedUpdate};
+use crate::updater::{self, BOA, INSTALL_FAILED_TITLE, UPDATE_ENDPOINT};
 
 pub use crate::updater::ENDPOINT_ENV;
 
@@ -69,13 +73,17 @@ pub fn default_endpoint() -> Option<String> {
     endpoint_for(cfg!(debug_assertions), std::env::var(ENDPOINT_ENV).ok())
 }
 
-/// The real install: [\`updater::install\`] over [\`updater::current_bundle\`],
-/// then [\`updater::schedule_relaunch\`]. Errors read like the Tauri app's
+/// The real install: [\`BOA\`]'s [\`install\`](kit::updater::UpdaterConfig::install)
+/// over its [\`current_bundle\`](kit::updater::UpdaterConfig::current_bundle), then
+/// [\`schedule_relaunch\`](kit::updater::UpdaterConfig::schedule_relaunch). Errors read like the Tauri app's
 /// (\`install failed: …\`).
 pub fn install_and_schedule_relaunch(update: &VerifiedUpdate) -> Result<(), String> {
-    let app = updater::current_bundle().map_err(|e| format!("install failed: {e}"))?;
-    updater::install(update, &app).map_err(|e| format!("install failed: {e}"))?;
-    updater::schedule_relaunch(&app)
+    let app = BOA
+        .current_bundle()
+        .map_err(|e| format!("install failed: {e}"))?;
+    BOA.install(update, &app)
+        .map_err(|e| format!("install failed: {e}"))?;
+    BOA.schedule_relaunch(&app)
         .map_err(|e| format!("the update is installed, but Boa could not relaunch: {e}"))
 }
 
@@ -131,7 +139,7 @@ impl Updates {
             updater: Updater::new(version),
             version: version.to_owned(),
             endpoint,
-            arch: updater::current_arch().to_owned(),
+            arch: current_arch().to_owned(),
             pubkey: updater::embedded_pubkey().to_owned(),
             progress: None,
             verified: None,
@@ -221,7 +229,7 @@ impl Updates {
             return;
         };
         let (version, arch) = (self.version.clone(), self.arch.clone());
-        let fetch = cx.background_spawn(async move { updater::check(&endpoint, &version, &arch) });
+        let fetch = cx.background_spawn(async move { BOA.check(&endpoint, &version, &arch) });
         self.check = Some(cx.spawn(async move |this, cx| {
             let result = fetch.await;
             this.update(cx, |this, cx| this.checked(result, cx)).ok();
@@ -231,7 +239,7 @@ impl Updates {
     /// The check's outcome: up to date, an error, or a download to start.
     fn checked(
         &mut self,
-        result: Result<Option<AvailableUpdate>, updater::Error>,
+        result: Result<Option<AvailableUpdate>, kit::updater::Error>,
         cx: &mut Context<Self>,
     ) {
         self.check = None;
@@ -269,7 +277,7 @@ impl Updates {
         let (progress_tx, mut progress_rx) = futures::channel::mpsc::unbounded();
         let pubkey = self.pubkey.clone();
         let download = cx.background_spawn(async move {
-            updater::download(&update, &pubkey, |received, total| {
+            BOA.download(&update, &pubkey, |received, total| {
                 let _ = progress_tx.unbounded_send((received, total));
             })
         });
@@ -324,25 +332,25 @@ impl Updates {
         cx.notify();
     }
 
-    /// Release builds: a first check after [\`core::FIRST_CHECK_MS\`], then
-    /// every [\`core::CHECK_EVERY_MS\`] (\`spawn_periodic_checks\`). Nothing in
+    /// Release builds: a first check after [\`updater::FIRST_CHECK_MS\`], then
+    /// every [\`updater::CHECK_EVERY_MS\`] (\`spawn_periodic_checks\`). Nothing in
     /// debug builds or with \`BOA_NO_UPDATE_CHECK\` set.
     pub fn start_periodic_checks(&mut self, cx: &mut Context<Self>) {
-        let enabled = core::periodic_checks_enabled(
+        let enabled = updater::periodic_checks_enabled(
             cfg!(debug_assertions),
-            std::env::var_os(core::NO_UPDATE_CHECK_ENV).is_some(),
+            std::env::var_os(updater::NO_UPDATE_CHECK_ENV).is_some(),
         );
         if !enabled || self.endpoint.is_none() || self.periodic.is_some() {
             return;
         }
         self.periodic = Some(cx.spawn(async move |this, cx| {
-            let mut wait = Duration::from_millis(core::FIRST_CHECK_MS);
+            let mut wait = Duration::from_millis(updater::FIRST_CHECK_MS);
             loop {
                 cx.background_executor().timer(wait).await;
                 if this.update(cx, |this, cx| this.check(false, cx)).is_err() {
                     return;
                 }
-                wait = Duration::from_millis(core::CHECK_EVERY_MS);
+                wait = Duration::from_millis(updater::CHECK_EVERY_MS);
             }
         }));
     }

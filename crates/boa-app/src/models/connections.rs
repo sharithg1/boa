@@ -47,9 +47,9 @@ use boa_core::state::reconnect::{
 use futures::StreamExt as _;
 use futures::channel::oneshot;
 use gpui::{App, Context, Entity, EventEmitter, Task};
+use kit::toasts::{NewToast, ToastKind, Toasts};
 
 use super::prefs::{Prefs, PrefsChanged};
-use super::toasts::{NewToast, ToastKind, Toasts};
 
 /// A connection's live state (store.ts `ConnState`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -258,7 +258,7 @@ pub struct Connections {
     close_guard: Option<CloseGuard>,
     clock_base: Option<Instant>,
     network_debounce: Option<Task<()>>,
-    monitor: Option<crate::platform::Monitor>,
+    monitor: Option<kit::platform::Monitor>,
     tasks: Vec<Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
 }
@@ -1171,7 +1171,7 @@ impl Connections {
                 last = now;
             }
         }));
-        let (monitor, mut events) = crate::platform::watch();
+        let (monitor, mut events) = kit::platform::watch();
         self.monitor = Some(monitor);
         self.tasks.push(cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
@@ -1188,12 +1188,12 @@ impl Connections {
     /// ([`NETWORK_SETTLE`]).
     pub fn on_platform_event(
         &mut self,
-        event: crate::platform::PlatformEvent,
+        event: kit::platform::PlatformEvent,
         cx: &mut Context<Self>,
     ) {
         match event {
-            crate::platform::PlatformEvent::Woke => self.check_connections(cx),
-            crate::platform::PlatformEvent::NetworkChanged => {
+            kit::platform::PlatformEvent::Woke => self.check_connections(cx),
+            kit::platform::PlatformEvent::NetworkChanged => {
                 self.network_debounce = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(NETWORK_SETTLE).await;
                     this.update(cx, |this, cx| {

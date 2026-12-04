@@ -7,7 +7,7 @@
 //! |---|---|---|
 //! | [`prefs`] | [`prefs::Prefs`]: prefs.json, debounced save, change events | Phase 1 |
 //! | [`layout`] | [`layout::Layout`]: which panels / overlays show | Phase 1 |
-//! | [`toasts`] | [`toasts::Toasts`]: keyed toasts, TTL, actions | Phase 1 |
+//! | [`kit::toasts`] | [`kit::toasts::Toasts`]: keyed toasts, TTL, actions (shared with Civet) | Phase 1 |
 //! | [`connections`] | [`connections::Connections`]: saved + live connections, password prompt, reconnect | Phase 2 |
 //! | [`catalogs`] | [`catalogs::Catalogs`]: introspection per database, scopes, refresh | Phase 3 |
 //! | [`workspaces`] | [`workspaces::Workspaces`]: tabs per database, MRU | Phase 4 |
@@ -28,7 +28,6 @@ pub mod layout;
 pub mod prefs;
 pub mod session;
 pub mod table_tab;
-pub mod toasts;
 pub mod transactions;
 pub mod updates;
 pub mod workspaces;

@@ -5,23 +5,32 @@
 //! the size is saved to the prefs once, on release; a double click restores
 //! the default.
 //!
-//! The root view owns the one [`PanelDrag`] in progress and, while there is
-//! one, a window-level `MouseMove` / `MouseUp` listener (a `canvas`), so the
-//! drag keeps going when the pointer leaves the 6 px handle.
+//! The handle and the drag arithmetic are kit's ([`kit::panel_resize`]);
+//! this module adds Boa's panels, limits and prefs. The root view owns the
+//! one [`PanelDrag`] in progress and, while there is one, a window-level
+//! `MouseMove` / `MouseUp` listener (a `canvas`), so the drag keeps going
+//! when the pointer leaves the 6 px handle.
 
 use boa_core::state::prefs::{self as core, Prefs as CorePrefs};
-use gpui::prelude::*;
-use gpui::{App, Div, Hsla, MouseButton, MouseDownEvent, Pixels, Point, Stateful, Window, div, px};
+use gpui::{App, Div, Hsla, MouseDownEvent, Pixels, Point, Stateful, Window};
+pub use kit::panel_resize::HANDLE;
+use kit::panel_resize::{Edge, ResizeDrag};
 
 use crate::models::layout::PanelKind;
 
-/// Thickness of the handle (`w-1.5` / `h-1.5`), centred on the panel edge.
-pub const HANDLE: Pixels = px(6.);
-
 impl PanelKind {
+    /// The edge its handle sits on.
+    pub fn edge(self) -> Edge {
+        match self {
+            PanelKind::Sidebar => Edge::Right,
+            PanelKind::RightPanel => Edge::Left,
+            PanelKind::Bottom => Edge::Top,
+        }
+    }
+
     /// Whether dragging along x (side panels) or y (the bottom panel).
     pub fn vertical_edge(self) -> bool {
-        !matches!(self, PanelKind::Bottom)
+        self.edge().vertical()
     }
 
     /// Clamps a size in px for a window `window_height` tall.
@@ -75,10 +84,7 @@ impl PanelKind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PanelDrag {
     pub panel: PanelKind,
-    /// Pointer coordinate (x or y) at the press.
-    start: f32,
-    /// Panel size at the press.
-    start_size: f32,
+    drag: ResizeDrag,
     /// The size now (clamped).
     pub size: u32,
 }
@@ -86,15 +92,9 @@ pub struct PanelDrag {
 impl PanelDrag {
     /// Starts dragging `panel` (now `size` px) from `position`.
     pub fn begin(panel: PanelKind, position: Point<Pixels>, size: u32) -> Self {
-        let start = if panel.vertical_edge() {
-            position.x
-        } else {
-            position.y
-        };
         Self {
             panel,
-            start: f32::from(start),
-            start_size: size as f32,
+            drag: ResizeDrag::begin(panel.edge(), position, size as f32),
             size,
         }
     }
@@ -102,22 +102,17 @@ impl PanelDrag {
     /// The pointer moved to `position`: the new clamped size. Dragging away
     /// from the panel grows it.
     pub fn update(&mut self, position: Point<Pixels>, window_height: f32) -> u32 {
-        let (pos, grows_with) = match self.panel {
-            PanelKind::Sidebar => (position.x, 1.),
-            PanelKind::RightPanel => (position.x, -1.),
-            PanelKind::Bottom => (position.y, -1.),
-        };
-        let delta = (f32::from(pos) - self.start) * grows_with;
-        self.size = self
-            .panel
-            .clamp(f64::from(self.start_size + delta), f64::from(window_height));
+        self.size = self.panel.clamp(
+            f64::from(self.drag.size_at(position)),
+            f64::from(window_height),
+        );
         self.size
     }
 }
 
-/// The handle for `panel`: a 6 px strip (absolutely positioned by the caller)
-/// that highlights on hover and while `active`. `on_down` gets the press (a
-/// double click resets, see the root view).
+/// The handle for `panel` ([`kit::panel_resize::handle`]): highlights on
+/// hover and while `active`. `on_down` gets the press (a double click
+/// resets, see the root view).
 pub fn handle(
     panel: PanelKind,
     active: bool,
@@ -129,19 +124,5 @@ pub fn handle(
         PanelKind::RightPanel => "resize-right-panel",
         PanelKind::Bottom => "resize-bottom-panel",
     };
-    let el = div()
-        .id(id)
-        .absolute()
-        .hover(move |s| s.bg(highlight))
-        .when(active, |d| d.bg(highlight))
-        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-            cx.stop_propagation();
-            window.prevent_default();
-            on_down(event, window, cx);
-        });
-    if panel.vertical_edge() {
-        el.w(HANDLE).cursor_col_resize()
-    } else {
-        el.h(HANDLE).cursor_row_resize()
-    }
+    kit::panel_resize::handle(id, panel.edge(), active, highlight, on_down)
 }

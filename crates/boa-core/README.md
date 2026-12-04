@@ -38,7 +38,7 @@ is `pg::ops` (below), which fixes a race the Tauri app also has.
   (`grid_edits`: statements; `edits::EditsState`: per-tab state), table
   queries and metadata, connection tags. Pure logic; `GridError` is its error.
 - `state`: the UI state rules of `ui/src/state/*.ts` and
-  `ui/src/lib/{history,updates}.ts`, ported with their test cases. No GPUI;
+  `ui/src/lib/history.ts`, ported with their test cases. No GPUI;
   boa-app's models are built on them.
   - `prefs` (state/prefs.ts): `Prefs` with the TS defaults, `from_json` with
     load()'s rules (wrong types keep the default, unknown fields kept in
@@ -62,8 +62,9 @@ is `pg::ops` (below), which fixes a race the Tauri app also has.
   - `tx`, `guards` (when to ask: destructive statements, quit / disconnect /
     reconnect / update with open transactions, the 3 s double-⌘Q gate),
     `history` (queryKey normalisation, search, retention, the 5,000 cap),
-    `ddl`, `conn_url` (postgresql:// URL paste), `updates` (latest.json,
-    version selection, the updater state machine).
+    `ddl`, `conn_url` (postgresql:// URL paste). (The updater's pure half,
+    `lib/updates.ts`: latest.json, version selection and the state machine,
+    is in `kit::updater`; Boa's feed, key and texts in boa-app's `updater`.)
 
 Glue between the two halves:
 

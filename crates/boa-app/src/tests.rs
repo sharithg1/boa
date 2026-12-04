@@ -560,7 +560,7 @@ fn check_for_updates_reports_in_about(cx: &mut TestAppContext) {
         });
         let status = updates.read(cx).status().cloned();
         assert_eq!(
-            boa_core::state::updates::about_status_line(status.as_ref(), false).as_deref(),
+            crate::updater::about_status_line(status.as_ref(), false).as_deref(),
             Some(
                 format!(
                     "Update check failed: {}",

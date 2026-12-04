@@ -20,6 +20,7 @@ policy on top (see how `boa-app` does it below).
 | `toasts` | `Toasts` model (keyed replace, TTL, max 5, actions) and `ToastsView` |
 | `panel_resize` | side-panel resize handle and drag arithmetic (`Edge`, `ResizeDrag`); the app clamps and saves |
 | `platform` | macOS wake / network-change events (`watch`), the `applicationShouldTerminate:` hook (`terminate::intercept`). The only `unsafe` in kit, scoped and approved |
+| `updater` (feature `updater`) | self-update from a tauri-plugin-updater style `latest.json` feed: `UpdaterConfig` (app name, User-Agent, env prefix), check / download / minisign verify / `.app` swap / relaunch, the `Updater` state machine. The app passes its feed URL, public key and version |
 | `dev` (feature `dev`) | drive a window from a command file (`dev::input`); with `screenshot`, render it offscreen to a PNG (`dev::save_frame`). Never in release builds |
 
 ## Using it from an app

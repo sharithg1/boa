@@ -13,9 +13,13 @@
 //!   `applicationShouldTerminate:` hook (the only `unsafe` in kit).
 //! - [`dev`] (feature `dev`): drive a window from a command file; with
 //!   `screenshot`, render one offscreen to a PNG.
+//! - `updater` (feature `updater`): self-update from a tauri-plugin-updater
+//!   style release feed: `latest.json`, minisign verification, the `.app`
+//!   swap and relaunch, and the check → download → ready state machine.
 //!
-//! See README.md for how an app uses it. GPUI is pinned with `=` (see the workspace `Cargo.toml`): an app must use
-//! exactly the gpui / gpui-component versions kit is built against.
+//! See README.md for how an app uses it. GPUI is pinned with `=` (see the
+//! workspace `Cargo.toml`): an app must use exactly the gpui /
+//! gpui-component versions kit is built against.
 
 pub mod assets;
 pub mod checkbox;
@@ -26,3 +30,5 @@ pub mod panel_resize;
 pub mod platform;
 pub mod theme;
 pub mod toasts;
+#[cfg(feature = "updater")]
+pub mod updater;

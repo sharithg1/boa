@@ -9,10 +9,10 @@ Boa is a macOS PostgreSQL (and Redis) client in Rust on [GPUI](https://gpui.rs/)
 crates/boa-core/        no UI: Postgres sessions, introspection, CSV export, saved
                         connections, history, SSH tunnels, the async Backend bridge
 crates/boa-app/         the GPUI app: windows, views, actions / keymap, theme, menus,
-                        models, the in-app updater (see its README.md)
+                        models, Boa's side of the in-app updater (see its README.md)
 crates/kit/             GPUI pieces shared with Civet: theme, fonts, chrome, toasts,
-                        platform hooks, dev tooling. No Postgres, no Boa wording, no
-                        boa-core dependency (see its README.md)
+                        platform hooks, the generic updater, dev tooling. No Postgres,
+                        no Boa wording, no boa-core dependency (see its README.md)
 scripts/dev-fixtures.*  Postgres fixtures for development and the live tests
 scripts/bundle.sh, rehearse-*.sh, latest-json.sh, check-version.sh, release.sh
                         bundling, update rehearsals and releases

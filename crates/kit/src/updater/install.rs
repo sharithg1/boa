@@ -8,10 +8,10 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{Error, VerifiedUpdate};
+use super::{Error, UpdaterConfig, VerifiedUpdate};
 
-/// `…/Boa.app/Contents/MacOS/<exe>` → `…/Boa.app`; `None` for an
-/// executable outside a bundle (`target/release/boa-app`).
+/// `…/App.app/Contents/MacOS/<exe>` → `…/App.app`; `None` for an
+/// executable outside a bundle (`target/release/app`).
 pub fn bundle_of_executable(exe: &Path) -> Option<PathBuf> {
     let macos = exe.parent()?;
     let contents = macos.parent()?;
@@ -23,19 +23,12 @@ pub fn bundle_of_executable(exe: &Path) -> Option<PathBuf> {
     .then(|| bundle.to_path_buf())
 }
 
-/// The bundle this process runs from (the path it was launched by, not
-/// resolving symlinks: the swap replaces whatever sits at that path).
-pub fn current_bundle() -> Result<PathBuf, Error> {
-    let exe = std::env::current_exe()?;
-    bundle_of_executable(&exe).ok_or(Error::NotInBundle(exe))
-}
-
 fn archive_error(e: impl std::fmt::Display) -> Error {
     Error::Archive(e.to_string())
 }
 
 /// Unpacks a `.app.tar.gz` into `dest` (created; must not exist), dropping
-/// each entry's first path component as the plugin does: `Boa.app/Contents/…`
+/// each entry's first path component as the plugin does: `App.app/Contents/…`
 /// lands in `dest/Contents/…`. Entries that would leave `dest`, devices and
 /// links pointing out of it are refused. The result must look like a bundle
 /// (`Contents/Info.plist` and `Contents/MacOS/`).
@@ -148,93 +141,128 @@ fn replace(target: &Path, staged: &Path, backup: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Installs `update` over the bundle at `app` (normally [`current_bundle`]).
-/// The new bundle is unpacked in a temp folder on the same volume (the
-/// system temp dir if it is on it, else next to `app`), then the two are
-/// swapped; the old bundle is deleted with the temp folder. On any error
-/// `app` is left as it was. The running process keeps working (its files
-/// stay open); relaunch with [`schedule_relaunch`].
-pub fn install(update: &VerifiedUpdate, app: &Path) -> Result<(), Error> {
-    let denied = |e: std::io::Error| {
-        if e.kind() == std::io::ErrorKind::PermissionDenied {
-            Error::PermissionDenied(app.to_path_buf())
-        } else {
-            Error::Io(e)
-        }
-    };
-    let meta = std::fs::symlink_metadata(app)?;
-    if !meta.is_dir() {
-        return Err(Error::NotInBundle(app.to_path_buf()));
-    }
-    let tmp_root = [
-        std::env::temp_dir(),
-        app.parent().map(Path::to_path_buf).unwrap_or_default(),
-    ]
-    .into_iter()
-    .filter(|d| !d.as_os_str().is_empty())
-    .find(|d| d.metadata().is_ok_and(|m| m.dev() == meta.dev()))
-    .ok_or_else(|| {
-        Error::Io(std::io::Error::other(
-            "no temporary folder on the app's volume",
-        ))
-    })?;
-    let staging = tempfile::Builder::new()
-        .prefix("boa-update-")
-        .tempdir_in(&tmp_root)
-        .map_err(denied)?;
-    let new_app = staging.path().join("new.app");
-    unpack(update.bytes(), &new_app)?;
-    match swap(&new_app, app) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(denied(e)),
-        Err(e) => {
-            tracing::debug!("can't swap the bundles ({e}); moving them instead");
-            replace(app, &new_app, &staging.path().join("old.app")).map_err(denied)?;
-        }
-    }
-    // LaunchServices caches bundles by path: a newer mtime makes it re-read
-    // Info.plist (the plugin does the same).
-    let _ = Command::new("/usr/bin/touch")
-        .arg(app)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    tracing::info!(version = update.version(), app = %app.display(), "update installed");
-    // `staging` (now holding the previous bundle) is removed here.
-    Ok(())
-}
-
 /// Waits for this process to exit (at most 60 s), then opens `app` as a new
-/// instance. Every `BOA_*` variable of this process is passed on
-/// (`open --env`), so a dev run's `BOA_CONFIG_DIR` survives the restart.
+/// instance. Every variable of this process that starts with
+/// [`UpdaterConfig::env_prefix`] is passed on (`open --env`), so e.g. a dev
+/// run's config dir override survives the restart.
 const RELAUNCH_SCRIPT: &str = r#"pid=$1; app=$2; shift 2
 i=0
 while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i+1)); done
 exec /usr/bin/open -n "$@" "$app""#;
 
-/// Starts the relaunch helper for `app`; quit the app right after (through
-/// the quit guard: open transactions are asked about first). The helper
-/// opens the new bundle once this process is gone, so the new instance reads
-/// the session the old one flushed on quit.
-pub fn schedule_relaunch(app: &Path) -> std::io::Result<()> {
-    let mut cmd = Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg(RELAUNCH_SCRIPT)
-        .arg("boa-relaunch")
-        .arg(std::process::id().to_string())
-        .arg(app);
-    for (key, value) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("BOA_") {
-            let mut pair = key;
-            pair.push("=");
-            pair.push(value);
-            cmd.arg("--env").arg(pair);
-        }
+impl UpdaterConfig {
+    /// The bundle this process runs from (the path it was launched by, not
+    /// resolving symlinks: the swap replaces whatever sits at that path).
+    pub fn current_bundle(&self) -> Result<PathBuf, Error> {
+        let exe = std::env::current_exe()?;
+        bundle_of_executable(&exe).ok_or(Error::NotInBundle {
+            app: self.name,
+            exe,
+        })
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
+
+    /// [`UpdaterConfig::name`] as a file name: lowercase ASCII, other
+    /// characters as `-` (`<slug>-update-…`, `<slug>-relaunch`).
+    fn slug(&self) -> String {
+        self.name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    }
+
+    /// Installs `update` over the bundle at `app` (normally
+    /// [`current_bundle`](Self::current_bundle)).
+    /// The new bundle is unpacked in a temp folder on the same volume (the
+    /// system temp dir if it is on it, else next to `app`), then the two are
+    /// swapped; the old bundle is deleted with the temp folder. On any error
+    /// `app` is left as it was. The running process keeps working (its files
+    /// stay open); relaunch with [`schedule_relaunch`](Self::schedule_relaunch).
+    pub fn install(&self, update: &VerifiedUpdate, app: &Path) -> Result<(), Error> {
+        let denied = |e: std::io::Error| {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Error::PermissionDenied {
+                    app: self.name,
+                    bundle: app.to_path_buf(),
+                }
+            } else {
+                Error::Io(e)
+            }
+        };
+        let meta = std::fs::symlink_metadata(app)?;
+        if !meta.is_dir() {
+            return Err(Error::NotInBundle {
+                app: self.name,
+                exe: app.to_path_buf(),
+            });
+        }
+        let tmp_root = [
+            std::env::temp_dir(),
+            app.parent().map(Path::to_path_buf).unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|d| !d.as_os_str().is_empty())
+        .find(|d| d.metadata().is_ok_and(|m| m.dev() == meta.dev()))
+        .ok_or_else(|| {
+            Error::Io(std::io::Error::other(
+                "no temporary folder on the app's volume",
+            ))
+        })?;
+        let staging = tempfile::Builder::new()
+            .prefix(&format!("{}-update-", self.slug()))
+            .tempdir_in(&tmp_root)
+            .map_err(denied)?;
+        let new_app = staging.path().join("new.app");
+        unpack(update.bytes(), &new_app)?;
+        match swap(&new_app, app) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Err(denied(e)),
+            Err(e) => {
+                tracing::debug!("can't swap the bundles ({e}); moving them instead");
+                replace(app, &new_app, &staging.path().join("old.app")).map_err(denied)?;
+            }
+        }
+        // LaunchServices caches bundles by path: a newer mtime makes it re-read
+        // Info.plist (the plugin does the same).
+        let _ = Command::new("/usr/bin/touch")
+            .arg(app)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        tracing::info!(version = update.version(), app = %app.display(), "update installed");
+        // `staging` (now holding the previous bundle) is removed here.
+        Ok(())
+    }
+
+    /// Starts the relaunch helper for `app`; quit the app right after (through
+    /// its quit guard, if it has one). The helper
+    /// opens the new bundle once this process is gone, so the new instance reads
+    /// the session the old one flushed on quit.
+    pub fn schedule_relaunch(&self, app: &Path) -> std::io::Result<()> {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(RELAUNCH_SCRIPT)
+            .arg(format!("{}-relaunch", self.slug()))
+            .arg(std::process::id().to_string())
+            .arg(app);
+        for (key, value) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with(self.env_prefix) {
+                let mut pair = key;
+                pair.push("=");
+                pair.push(value);
+                cmd.arg("--env").arg(pair);
+            }
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+    }
 }

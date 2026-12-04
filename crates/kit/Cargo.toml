@@ -1,6 +1,6 @@
 [package]
 name = "kit"
-description = "Shared GPUI UI kit for Boa and Civet: theme, fonts, chrome, toasts, platform hooks, dev tooling"
+description = "Shared GPUI UI kit for Boa and Civet: theme, fonts, chrome, toasts, platform hooks, updater, dev tooling"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
@@ -16,19 +16,37 @@ gpui-component-assets.workspace = true
 rust-embed = { version = "8", features = ["include-exclude"] }
 tracing.workspace = true
 
-# Only for the `screenshot` feature (dev::save_frame).
+# updater: the in-app updater, with the stack tauri-plugin-updater used, so an
+# app fetches, verifies and unpacks the same release feed the same way.
+# base64 / minisign-verify (MIT): the update signature; reqwest blocking +
+# rustls/ring + the macOS trust store (MIT / Apache-2.0 / ISC); tar + flate2
+# (MIT / Apache-2.0): the .app.tar.gz; tempfile (MIT / Apache-2.0): staging;
+# serde / serde_json: latest.json.
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1", optional = true }
+minisign-verify = { version = "0.3", optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "system-proxy"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tar = { version = "0.4", optional = true }
+tempfile = { version = "3", optional = true }
+
+# screenshot: dev::save_frame.
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
+[target.'cfg(target_os = "macos")'.dependencies]
 # platform/: the wake (NSWorkspace) and network-change (SystemConfiguration)
 # notifications, and the applicationShouldTerminate: hook (NSApplication).
 # All MIT / Apache-2.0, already in the tree through gpui (objc2 family).
-[target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 core-foundation = "0.9"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSNotification", "NSObject", "NSOperation", "NSString"] }
 system-configuration = "0.6"
+# updater (install.rs): renameat_with(RENAME_SWAP) swaps the .app bundles (Apache-2.0 / MIT).
+rustix = { version = "1", features = ["fs"], optional = true }
 
 [features]
 # Development hooks (dev::input). Apps enable it from their own dev feature,
@@ -37,6 +55,11 @@ dev = []
 # dev::save_frame: render a window offscreen to a PNG (GPUI's render_to_image
 # needs its test-support feature).
 screenshot = ["dev", "dep:image", "gpui/test-support"]
+# kit::updater: self-update from a tauri-plugin-updater style latest.json feed.
+updater = ["dep:base64", "dep:flate2", "dep:minisign-verify", "dep:reqwest", "dep:rustls", "dep:rustix", "dep:serde", "dep:serde_json", "dep:tar", "dep:tempfile"]
+# kit::updater::test_support: a throwaway signing key and a local feed server,
+# for an app's own updater tests (dev-dependencies only).
+updater-test-support = ["updater"]
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

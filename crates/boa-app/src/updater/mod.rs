@@ -1,139 +1,151 @@
-//! In-app updates, the I/O half (Phase 8): fetch `latest.json`, download the
-//! update, verify its minisign signature, swap the running `.app` and
-//! relaunch. The pure half (manifest parsing, version ordering, picking this
-//! Mac's download, the check → download → ready state machine and the texts)
-//! is [`boa_core::state::updates`]; the GPUI model that drives both and shows
-//! "Restart to update" is `models::updates`.
-//!
-//! Everything here is **blocking** (network and file work): call it from
-//! `cx.background_spawn` or a thread, never on the main thread.
-//!
-//! The flow is the one `tauri-plugin-updater` 2.x (the Tauri app's updater)
-//! implements, so the same release feed serves both apps:
-//!
-//! 1. [`check`]: GET the endpoint ([`endpoint`]: `BOA_UPDATE_ENDPOINT` or
-//!    [`UPDATE_ENDPOINT`]) and pick the update for this Mac
-//!    ([`boa_core::state::updates::select_update`]).
-//! 2. [`download`]: GET the `.app.tar.gz` and verify it ([`verify_signature`])
-//!    against [`embedded_pubkey`] (the Tauri app's `plugins.updater.pubkey`).
-//!    Only a verified download becomes a [`VerifiedUpdate`].
-//! 3. [`install`]: unpack it next to the running bundle ([`current_bundle`]) and
-//!    swap the two directories (`renamex_np(RENAME_SWAP)`, or two renames where
-//!    the file system can't swap).
-//! 4. [`schedule_relaunch`] then quit: the new bundle starts once this process
-//!    has exited (`open -n`), so session.json is flushed before it is read.
-//!
-//! Deviations from the plugin: plain `http` is accepted only for loopback
-//! hosts (local rehearsals); the signed version (`version:` in the trusted
-//! comment, written by `tauri signer sign --app-version` and `tauri build`)
-//! is required ([`REQUIRE_SIGNED_VERSION`]); and there is no "administrator
-//! privileges" fallback: a bundle the user can't write is reported
-//! ([`Error::PermissionDenied`]) instead.
-
-mod fetch;
-mod install;
-mod verify;
+//! Boa's side of the in-app updater (Phase 8). [`kit::updater`] does the
+//! work (the feed, the signature check, the bundle swap, the state machine);
+//! this module holds what is Boa's: the release feed ([`UPDATE_ENDPOINT`],
+//! overridden by `BOA_UPDATE_ENDPOINT`), the key updates must be signed with
+//! ([`embedded_pubkey`]), Boa's name in messages and the User-Agent
+//! ([`BOA`]), the check schedule, the texts of the About window and the
+//! status bar pill, and the update rehearsal hook ([`dev`]). The GPUI model
+//! that drives it all and shows "Restart to update" is `models::updates`.
 
 #[cfg(feature = "dev-hooks")]
 pub mod dev;
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
-use std::fmt;
-use std::path::PathBuf;
+use kit::updater::{UpdateEvent, UpdatePhase, UpdaterConfig, arch_label};
+use serde::{Deserialize, Serialize};
 
-pub use boa_core::state::updates::{AvailableUpdate, UPDATE_ENDPOINT};
-pub use fetch::{
-    ENDPOINT_ENV, check, current_arch, download, endpoint, fetch_manifest, resolve_endpoint,
+/// Boa for [`kit::updater`]: "Boa can't replace …", `Boa/<version> (updater)`,
+/// and every `BOA_*` variable is passed on to the relaunched app (so a dev
+/// run's `BOA_CONFIG_DIR` survives the restart).
+pub const BOA: UpdaterConfig = UpdaterConfig {
+    name: "Boa",
+    user_agent: concat!("Boa/", env!("CARGO_PKG_VERSION"), " (updater)"),
+    env_prefix: "BOA_",
 };
-pub use install::{bundle_of_executable, current_bundle, install, schedule_relaunch, unpack};
-pub use verify::{
-    PRODUCTION_PUBKEY, REQUIRE_SIGNED_VERSION, VerifiedUpdate, embedded_pubkey,
-    pubkey_is_production, signed_version, verify_signature,
-};
+
+/// The feed: `latest.json` of the newest published, non-prerelease GitHub
+/// release (`plugins.updater.endpoints` in tauri.conf.json).
+pub const UPDATE_ENDPOINT: &str =
+    "https://github.com/sharithg1/boa/releases/latest/download/latest.json";
+
+/// Set to another `latest.json` URL to check there instead (local rehearsals,
+/// staging feeds). The download is still verified against the embedded key.
+pub const ENDPOINT_ENV: &str = "BOA_UPDATE_ENDPOINT";
+
+/// First automatic check after launch.
+pub const FIRST_CHECK_MS: u64 = 20_000;
+/// Between automatic checks.
+pub const CHECK_EVERY_MS: u64 = 6 * 60 * 60 * 1000;
+/// Set (to anything) to turn the periodic checks off.
+pub const NO_UPDATE_CHECK_ENV: &str = "BOA_NO_UPDATE_CHECK";
+
+/// Periodic checks run in release builds unless [`NO_UPDATE_CHECK_ENV`] is set
+/// (`spawn_periodic_checks`). Manual checks always run.
+pub fn periodic_checks_enabled(debug_build: bool, no_update_check_env: bool) -> bool {
+    !debug_build && !no_update_check_env
+}
 
 /// The running app's version (the workspace version).
 pub fn current_version() -> &'static str {
     crate::app::VERSION
 }
 
-/// Why a check, download or install failed. `Display` is the message the
-/// About window / toast shows.
-#[derive(Debug)]
-pub enum Error {
-    /// The request failed (DNS, TLS, connection, timeout…).
-    Http(String),
-    /// The server answered with an error status.
-    Status {
-        url: String,
-        status: u16,
-    },
-    /// An `http://` URL to a host other than this Mac.
-    InsecureUrl(String),
-    /// `latest.json` is unreadable, or has no download for this Mac.
-    Manifest(boa_core::state::updates::UpdateError),
-    /// The public key or signature can't be decoded, or the signature does
-    /// not match the download.
-    Signature(String),
-    /// The signature is for another version than the one announced.
-    SignedVersion {
-        signed: String,
-        announced: String,
-    },
-    /// The signature carries no version and one is required.
-    MissingSignedVersion,
-    /// The running executable is not inside an `.app` bundle (e.g. `cargo run`).
-    NotInBundle(PathBuf),
-    /// The download is not an `.app` archive the updater can install.
-    Archive(String),
-    /// The bundle's folder can't be written by this user.
-    PermissionDenied(PathBuf),
-    Io(std::io::Error),
+// ── The key ───────────────────────────────────────────────────────────────
+
+/// The Tauri app's updater public key (`plugins.updater.pubkey` in
+/// `crates/boa-desktop/tauri.conf.json`, minisign key id A427C18232B67439).
+/// Installed apps accept only updates signed with its private key.
+pub const PRODUCTION_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0MjdDMTgyMzJCNjc0MzkKUldRNWRMWXlnc0VucEUrSVdiM2ovMlUyVzdPVFZSWmxVSGQ0d0dkcjVwcVMvNWlYaU5LeWFtVGkK";
+
+/// The key this build trusts: [`PRODUCTION_PUBKEY`], unless the build was made
+/// with `BOA_UPDATER_PUBKEY=<base64 public key>` in the environment (local
+/// update rehearsals with a throwaway key; `scripts/bundle.sh` says so loudly
+/// and the release workflow refuses it).
+pub fn embedded_pubkey() -> &'static str {
+    match option_env!("BOA_UPDATER_PUBKEY") {
+        Some(key) if !key.trim().is_empty() => key,
+        _ => PRODUCTION_PUBKEY,
+    }
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Http(e) => write!(f, "{e}"),
-            Error::Status { url, status } => write!(f, "{url} answered HTTP {status}"),
-            Error::InsecureUrl(url) => write!(f, "refusing to update over plain HTTP: {url}"),
-            Error::Manifest(e) => write!(f, "{e}"),
-            Error::Signature(e) => write!(f, "the update's signature is not valid: {e}"),
-            Error::SignedVersion { signed, announced } => write!(
-                f,
-                "the update is signed for version {signed}, but {announced} was announced"
-            ),
-            Error::MissingSignedVersion => {
-                f.write_str("the update's signature does not name its version")
-            }
-            Error::NotInBundle(exe) => write!(
-                f,
-                "Boa is not running from an app bundle ({}), so it can't update itself",
-                exe.display()
-            ),
-            Error::Archive(e) => write!(f, "the update archive is not valid: {e}"),
-            Error::PermissionDenied(app) => write!(
-                f,
-                "Boa can't replace {} (permission denied). Download the new version and \
-                 install it by hand",
-                app.display()
-            ),
-            Error::Io(e) => write!(f, "{e}"),
+/// This build trusts the production key.
+pub fn pubkey_is_production() -> bool {
+    embedded_pubkey() == PRODUCTION_PUBKEY
+}
+
+// ── Texts ─────────────────────────────────────────────────────────────────
+
+/// The toast title when installing fails (status bar pill / About window).
+pub const INSTALL_FAILED_TITLE: &str = "Could not install the update";
+
+/// The status bar pill (shown only in phase `ready`).
+pub fn update_pill_label(version: &str, installing: bool) -> String {
+    if installing {
+        "Restarting…".into()
+    } else {
+        format!("Restart to update to {version}")
+    }
+}
+
+/// The pill's tooltip.
+pub fn update_pill_title(version: &str) -> String {
+    format!("Boa {version} is downloaded. Restart to install it; your tabs come back.")
+}
+
+/// The About window's status line under its buttons (`handed_over`: its
+/// "Restart to Update" was pressed in the last 4 s).
+pub fn about_status_line(status: Option<&UpdateEvent>, handed_over: bool) -> Option<String> {
+    let s = status?;
+    let v = s.version.as_deref().unwrap_or("");
+    Some(match s.phase {
+        UpdatePhase::Ready if handed_over => {
+            "Restarting… Check the Boa window if it asks about open transactions.".into()
         }
-    }
+        UpdatePhase::Checking => "Checking for updates…".into(),
+        UpdatePhase::Downloading => format!("Downloading Boa {v}…"),
+        UpdatePhase::Ready => format!("Boa {v} is ready to install."),
+        UpdatePhase::UpToDate => "Boa is up to date.".into(),
+        UpdatePhase::Error => format!(
+            "Update check failed: {}",
+            s.message.as_deref().unwrap_or("")
+        ),
+    })
 }
 
-impl std::error::Error for Error {}
+// ── Version info ──────────────────────────────────────────────────────────
 
-impl From<std::io::Error> for Error {
-    fn from(e: std::io::Error) -> Self {
-        Error::Io(e)
-    }
+/// Version details for the About window and "Copy version info" (`AppInfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub name: String,
+    pub version: String,
+    /// `aarch64` / `x86_64`.
+    pub arch: String,
+    /// The commit built from; empty when unknown.
+    pub commit: String,
+    /// That commit's date, RFC 3339; empty when unknown.
+    pub commit_date: String,
+    /// e.g. `macOS 15.4.1`.
+    pub os: String,
 }
 
-impl From<boa_core::state::updates::UpdateError> for Error {
-    fn from(e: boa_core::state::updates::UpdateError) -> Self {
-        Error::Manifest(e)
+/// The About window's version line: "Version 0.3.0 (Apple Silicon)".
+pub fn about_version_line(info: &AppInfo) -> String {
+    format!("Version {} ({})", info.version, arch_label(&info.arch))
+}
+
+/// "Boa 0.2.0 (Apple Silicon)" plus commit and OS, for bug reports. (`versionInfoText`)
+pub fn version_info_text(info: &AppInfo) -> String {
+    let mut lines = vec![format!("Boa {} ({})", info.version, arch_label(&info.arch))];
+    if !info.commit.is_empty() {
+        lines.push(format!("Commit: {}", info.commit));
     }
+    if !info.commit_date.is_empty() {
+        lines.push(format!("Date: {}", info.commit_date));
+    }
+    lines.push(format!("OS: {}", info.os));
+    lines.join("\n")
 }

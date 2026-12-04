@@ -5,34 +5,13 @@
 use base64::Engine as _;
 use minisign_verify::{PublicKey, Signature};
 
-use super::{AvailableUpdate, Error};
-
-/// The Tauri app's updater public key (`plugins.updater.pubkey` in
-/// `crates/boa-desktop/tauri.conf.json`, minisign key id A427C18232B67439).
-/// Installed apps accept only updates signed with its private key.
-pub const PRODUCTION_PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0MjdDMTgyMzJCNjc0MzkKUldRNWRMWXlnc0VucEUrSVdiM2ovMlUyVzdPVFZSWmxVSGQ0d0dkcjVwcVMvNWlYaU5LeWFtVGkK";
+use super::{AvailableUpdate, Error, Version};
 
 /// The signature must name the version it was made for (`version:` in the
 /// trusted comment) and that must be the announced one. Every bundle
-/// `scripts/bundle.sh` and `tauri build` sign carries it; the Tauri app did
-/// not require it (`requireSignedVersion` off).
+/// `tauri signer sign --app-version` and `tauri build` sign carries it;
+/// the plugin did not require it (`requireSignedVersion` off).
 pub const REQUIRE_SIGNED_VERSION: bool = true;
-
-/// The key this build trusts: [`PRODUCTION_PUBKEY`], unless the build was made
-/// with `BOA_UPDATER_PUBKEY=<base64 public key>` in the environment (local
-/// update rehearsals with a throwaway key; `scripts/bundle.sh` says so loudly
-/// and the release workflow refuses it).
-pub fn embedded_pubkey() -> &'static str {
-    match option_env!("BOA_UPDATER_PUBKEY") {
-        Some(key) if !key.trim().is_empty() => key,
-        _ => PRODUCTION_PUBKEY,
-    }
-}
-
-/// This build trusts the production key.
-pub fn pubkey_is_production() -> bool {
-    embedded_pubkey() == PRODUCTION_PUBKEY
-}
 
 fn decode_text(what: &str, b64: &str) -> Result<String, Error> {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -49,7 +28,6 @@ pub fn signed_version(trusted_comment: &str) -> Option<&str> {
 }
 
 fn same_version(a: &str, b: &str) -> bool {
-    use boa_core::state::updates::Version;
     match (Version::parse(a), Version::parse(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
@@ -60,6 +38,10 @@ fn same_version(a: &str, b: &str) -> bool {
 /// and `pubkey` (base64 of a minisign public key file), then the signed
 /// version against `announced_version` (the trusted comment is only read once
 /// the global signature covering it has been checked).
+///
+/// The public key is the app's own (the Tauri app's `plugins.updater.pubkey`),
+/// embedded in the build: installed apps accept only updates signed with its
+/// private key.
 pub fn verify_signature(
     data: &[u8],
     signature: &str,
@@ -86,7 +68,7 @@ pub fn verify_signature(
 }
 
 /// A downloaded update whose signature has been checked: the only thing
-/// [`super::install`] accepts.
+/// [`UpdaterConfig::install`](super::UpdaterConfig::install) accepts.
 pub struct VerifiedUpdate {
     version: String,
     bytes: Vec<u8>,
@@ -128,7 +110,7 @@ impl VerifiedUpdate {
     }
 
     #[cfg(test)]
-    pub(super) fn unverified_for_tests(version: &str, bytes: Vec<u8>) -> Self {
+    pub(crate) fn unverified_for_tests(version: &str, bytes: Vec<u8>) -> Self {
         Self {
             version: version.to_owned(),
             bytes,

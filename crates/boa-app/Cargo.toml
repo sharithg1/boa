@@ -24,30 +24,15 @@ gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-component-assets.workspace = true
-kit = { path = "../kit" }
+# updater: the in-app updater's fetch / verify / install (src/updater/ holds
+# Boa's feed, key and texts; models/updates.rs drives it).
+kit = { path = "../kit", features = ["updater"] }
 lsp-types = "0.97"
-# src/updater/: the in-app updater (and models/updates.rs, its only HTTP use),
-# with the stack tauri-plugin-updater used, so both apps fetch, verify and
-# unpack the same release feed the same way.
-# base64 / minisign-verify (MIT): the update signature; reqwest blocking +
-# rustls/ring + the macOS trust store (MIT / Apache-2.0 / ISC); tar + flate2
-# (MIT / Apache-2.0): the .app.tar.gz; tempfile (MIT / Apache-2.0): staging.
-base64 = "0.22"
-flate2 = "1"
-minisign-verify = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider", "system-proxy"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tar = "0.4"
-tempfile = "3"
 rust-embed = { version = "8", features = ["include-exclude"] }
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
-# src/updater/install.rs: renameat_with(RENAME_SWAP) swaps the .app bundles (Apache-2.0 / MIT).
-rustix = { version = "1", features = ["fs"] }
 
 [features]
 # Environment-driven development hooks (grid/dev.rs: BOA_GRID_*, the editor's
@@ -62,6 +47,11 @@ screenshot = ["dev-hooks", "kit/screenshot", "gpui/test-support", "gpui_platform
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+# The updater tests: kit's throwaway key and local feed; base64 /
+# minisign-verify (MIT) read the production key (updater/tests.rs).
+kit = { path = "../kit", features = ["updater", "updater-test-support"] }
+base64 = "0.22"
+minisign-verify = "0.3"
 # tests/migration.rs: a WebKit localStorage database (already in the tree through boa-core).
 rusqlite = "0.40"
 

@@ -156,7 +156,10 @@ impl Render for StatusBar {
             .rounded(theme::radius::MD)
             .cursor_pointer()
             .text_color(if bottom_open { p.body } else { p.quiet })
-            .hover(move |s| s.bg(p.hover_strong).text_color(body))
+            .hover({
+                let hover = p.hover_strong;
+                move |s| s.bg(hover).text_color(body)
+            })
             .tooltip(super::chrome::tooltip(if bottom_open {
                 "Hide Database Output (⌥J)"
             } else {

@@ -14,7 +14,7 @@ use gpui_component::Root;
 
 use crate::actions::*;
 use crate::app_state::{self, AppState};
-use crate::assets::{self, Assets};
+use crate::assets::Assets;
 use crate::platform::terminate::{QuitGuard, TerminateReply};
 use crate::views::root::RootView;
 
@@ -39,7 +39,7 @@ pub fn run() {
     let started = std::time::Instant::now();
     init_tracing();
     gpui_platform::application()
-        .with_assets(Assets)
+        .with_assets(Assets::default())
         .run(move |cx: &mut App| {
             init(cx);
             if background() {
@@ -162,7 +162,7 @@ fn init_tracing() {
 /// app actions, the menu bar. Call before opening windows.
 pub fn init(cx: &mut App) {
     gpui_component::init(cx);
-    if let Err(err) = assets::load_fonts(cx) {
+    if let Err(err) = kit::assets::load_fonts(cx) {
         tracing::warn!("bundled fonts unavailable, using system fonts: {err:#}");
     }
     crate::theme::init(cx);

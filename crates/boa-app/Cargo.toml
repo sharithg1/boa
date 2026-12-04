@@ -24,6 +24,7 @@ gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-component-assets.workspace = true
+kit = { path = "../kit" }
 lsp-types = "0.97"
 # src/updater/: the in-app updater (and models/updates.rs, its only HTTP use),
 # with the stack tauri-plugin-updater used, so both apps fetch, verify and

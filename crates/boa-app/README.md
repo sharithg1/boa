@@ -16,8 +16,8 @@ src/
   models/          GPUI entities, no views (see the table in models/mod.rs)
   views/           one module per React component (App.tsx → root.rs, TitleBar.tsx → title_bar.rs, …)
   editor/, grid/   SQL editor and result grid (pure views; live state comes from the models)
-  theme.rs         main.css palette + type scale, pushed into gpui-component's Theme
-  assets.rs        Geist TTFs, app icon, Lucide icons gpui-component doesn't bundle
+  theme.rs         kit's palette + type scale (main.css) plus the SQL editor's tokens
+  assets.rs        app icon, Lucide icons gpui-component doesn't bundle, DB logos (over kit's fonts)
   tests.rs         #[gpui::test]s of the shell (open_main(), TempDir helpers)
 ```
 
@@ -88,23 +88,26 @@ user's real `~/Library/Application Support/dev.boa.desktop/`.
   window through `views::chrome::WindowDrag`; buttons on them stop the press.
 - Panel sizes come from the prefs (clamped by boa-core); `views::panel_resize` +
   the root view do the dragging with a window-level canvas.
-- Shared bits: `views::chrome` (`icon_button`, `status_dot`, `kbd`, `tooltip`,
-  `USED_ICONS` — add new icons there; non-bundled Lucide SVGs go in `assets/icons/`).
+- Shared bits: `views::chrome` (kit's `icon_button`, `status_dot`, `kbd`, `tooltip`,
+  `WindowDrag`, re-exported, plus Boa's `USED_ICONS` — add new icons there;
+  non-bundled Lucide SVGs go in `assets/icons/`). Toasts, the checkbox and the
+  panel resize handle are kit's too (`kit::toasts`, `kit::checkbox`,
+  `kit::panel_resize`): change them in `crates/kit`, for both apps.
 
-## Platform (`src/platform/`)
+## Platform (`src/platform/`, `kit::platform`)
 
-The only code allowed `unsafe` (scoped `#[allow(unsafe_code)]`, approved by
-the user per use): `macos.rs` watches wake-ups and network changes for the
-reconnect loop; `terminate.rs` holds quits that bypass ⌘Q (Dock → Quit,
-logout, restart). GPUI 0.3.14's app delegate has no
-`applicationShouldTerminate:`, so `terminate::intercept` adds one to its
-class at startup (`app::run`) and routes it to `app::terminate_handler`:
+The hooks are kit's, the only code allowed `unsafe` (scoped
+`#[allow(unsafe_code)]`, approved by the user per use): `kit::platform::watch`
+reports wake-ups and network changes to the reconnect loop; Boa's
+`platform/terminate.rs` holds quits that bypass ⌘Q (Dock → Quit, logout,
+restart). GPUI 0.3.14's app delegate has no `applicationShouldTerminate:`, so
+`kit::platform::terminate::intercept` adds one to its class at startup (`app::run`) and routes it to `app::terminate_handler`:
 Now with nothing open / once quitting / when asked within 3 s, else Cancel
 and the ⌘Q prompt. The answer comes from a `QuitGuard` of `Cell`s (the hook
 never borrows the `App`); `quit_now` marks it quitting, so the confirmed
 quit's own terminate goes through. Tests call `terminate_handler`'s function
-directly; GPUI is pinned with `=`, so re-check `terminate.rs` when bumping it
-(it refuses to hook a delegate that already answers).
+directly; GPUI is pinned with `=`, so re-check kit's `platform/terminate.rs`
+when bumping it (it refuses to hook a delegate that already answers).
 
 ## Features and dev hooks
 
@@ -113,7 +116,8 @@ directly; GPUI is pinned with `=`, so re-check `terminate.rs` when bumping it
   `BOA_DEV_ABOUT` in views/dev.rs). Off by default: release builds read none of them.
 - `screenshot` (implies `dev-hooks`): `BOA_SCREENSHOT=/abs/out.png` renders the main
   window to a PNG and quits.
-- `BOA_DEV_INPUT=/abs/commands.txt` (`dev-hooks`, `views/dev_input.rs`): drives the
+- `BOA_DEV_INPUT=/abs/commands.txt` (`dev-hooks`, `views/dev_input.rs` over
+  `kit::dev::input`): drives the
   running window from a file, one command per appended line (`key cmd-t`, `type …`,
   `click X Y [2] [cmd,shift]`, `rclick X Y`, `wait MS`, `shot /abs/out.png`), through
   the real keymap and hit testing. For end-to-end checks when the shell has no

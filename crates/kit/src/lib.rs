@@ -14,7 +14,7 @@
 //! - [`dev`] (feature `dev`): drive a window from a command file; with
 //!   `screenshot`, render one offscreen to a PNG.
 //!
-//! GPUI is pinned with `=` (see the workspace `Cargo.toml`): an app must use
+//! See README.md for how an app uses it. GPUI is pinned with `=` (see the workspace `Cargo.toml`): an app must use
 //! exactly the gpui / gpui-component versions kit is built against.
 
 pub mod assets;

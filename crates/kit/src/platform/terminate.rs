@@ -7,7 +7,7 @@
 //! asks the user its own way). The handler is called outside GPUI's updates,
 //! so it must not borrow the `App`: keep what it needs in `Cell`s.
 //!
-//! Cancelling a logout or restart makes macOS say "<App> cancelled logout".
+//! Cancelling a logout or restart makes macOS say "`<App>` cancelled logout".
 //!
 //! The `unsafe` (adding the method, and the function-pointer cast it needs)
 //! is confined to the macOS `hook` module below, with a scoped

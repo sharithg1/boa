@@ -7,7 +7,7 @@ description: Run, drive or screenshot the Boa GPUI app (crates/boa-app) against 
 
 The user keeps working on this Mac: **the app must never show a window or take
 the focus** (see AGENTS.md). Everything below runs it hidden and captures
-offscreen. Dev variables: the table at the end; the dev hooks: `crates/boa-app/src/views/dev.rs`, `views/dev_input.rs`, `grid/dev.rs`.
+offscreen. Dev variables: the table at the end; the dev hooks: `crates/boa-app/src/views/dev.rs`, `views/dev_input.rs` (the driver is `crates/kit/src/dev/input.rs`), `grid/dev.rs`.
 
 ## Prefer a test
 

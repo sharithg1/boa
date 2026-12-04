@@ -16,6 +16,8 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 # GPUI comes from the `gpui-pre-*` crates.io snapshots of Zed's crates (this one
 # is zed@f126950), the same exact pin gpui-component 0.11.0 is built against.
+# kit (github.com/sharithg1/kit) pins the same versions and its API uses
+# their types, so bump kit first, then these.
 # Bump gpui, gpui_platform and gpui-component together, and only on purpose:
 # every snapshot may change GPUI's API. See docs/phase0/widgets.md.
 gpui = { package = "gpui-pre", version = "=0.3.14" }

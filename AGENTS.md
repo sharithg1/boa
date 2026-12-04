@@ -10,15 +10,32 @@ crates/boa-core/        no UI: Postgres sessions, introspection, CSV export, sav
                         connections, history, SSH tunnels, the async Backend bridge
 crates/boa-app/         the GPUI app: windows, views, actions / keymap, theme, menus,
                         models, Boa's side of the in-app updater (see its README.md)
-crates/kit/             GPUI pieces shared with Civet: theme, fonts, chrome, toasts,
-                        platform hooks, the generic updater, dev tooling. No Postgres,
-                        no Boa wording, no boa-core dependency (see its README.md)
 scripts/dev-fixtures.*  Postgres fixtures for development and the live tests
 scripts/bundle.sh, rehearse-*.sh, latest-json.sh, check-version.sh, release.sh
                         bundling, update rehearsals and releases
 .github/workflows/      ci.yml (checks), cut-release.yml + release.yml (releases)
 .agents/skills/         agent skills (`.claude/skills` links here)
 ```
+
+## kit (shared with Civet)
+
+The theme, fonts, chrome, toasts, checkbox, panel resize handle, platform
+hooks, the generic updater and the dev input / screenshot tooling are not in
+this repo: they come from [kit](https://github.com/sharithg1/kit), a git
+dependency pinned by `rev` in `crates/boa-app/Cargo.toml` and shared with
+Civet. kit stays app-agnostic: no Postgres, no Boa wording, no boa-core.
+
+To change kit while working on Boa, clone it next to this repo and point
+Boa at the checkout in `.cargo/config.toml` (gitignored here):
+
+```toml
+[patch."https://github.com/sharithg1/kit"]
+kit = { path = "../kit" }
+```
+
+Land the change in kit first (its own CI and PR), then bump the `rev` here
+(both lines: `[dependencies]` and `[dev-dependencies]`) in a Boa PR.
+kit pins gpui / gpui-component with `=`; Boa must pin exactly the same.
 
 ## Requirements
 

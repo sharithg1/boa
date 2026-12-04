@@ -92,7 +92,7 @@ user's real `~/Library/Application Support/dev.boa.desktop/`.
   `WindowDrag`, re-exported, plus Boa's `USED_ICONS` — add new icons there;
   non-bundled Lucide SVGs go in `assets/icons/`). Toasts, the checkbox and the
   panel resize handle are kit's too (`kit::toasts`, `kit::checkbox`,
-  `kit::panel_resize`): change them in `crates/kit`, for both apps.
+  `kit::panel_resize`): change them in kit (see AGENTS.md), for both apps.
 
 ## Platform (`src/platform/`, `kit::platform`)
 

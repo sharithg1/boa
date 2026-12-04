@@ -9,11 +9,34 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1"
+futures = "0.3"
 gpui.workspace = true
 gpui-component.workspace = true
 gpui-component-assets.workspace = true
 rust-embed = { version = "8", features = ["include-exclude"] }
 tracing.workspace = true
+
+# Only for the `screenshot` feature (dev::save_frame).
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+# platform/: the wake (NSWorkspace) and network-change (SystemConfiguration)
+# notifications, and the applicationShouldTerminate: hook (NSApplication).
+# All MIT / Apache-2.0, already in the tree through gpui (objc2 family).
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+core-foundation = "0.9"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSNotification", "NSObject", "NSOperation", "NSString"] }
+system-configuration = "0.6"
+
+[features]
+# Development hooks (dev::input). Apps enable it from their own dev feature,
+# never in release builds.
+dev = []
+# dev::save_frame: render a window offscreen to a PNG (GPUI's render_to_image
+# needs its test-support feature).
+screenshot = ["dev", "dep:image", "gpui/test-support"]
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

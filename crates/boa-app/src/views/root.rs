@@ -15,6 +15,7 @@ use gpui::{
     App, Context, DispatchPhase, Entity, FocusHandle, Focusable, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Subscription, Window, canvas, div, px,
 };
+use kit::toasts::ToastsView;
 
 use super::bottom_panel::BottomPanel;
 use super::command_palette::{CommandPalette, PaletteEvent};
@@ -25,7 +26,6 @@ use super::settings::SettingsView;
 use super::sidebar::Sidebar;
 use super::status_bar::{STATUS_BAR_HEIGHT, StatusBar};
 use super::title_bar::TitleBar;
-use super::toasts::ToastsView;
 use super::workspace::{Workspace, WorkspaceEvent};
 use crate::actions::*;
 use crate::app_state::AppState;

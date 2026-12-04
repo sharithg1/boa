@@ -15,8 +15,8 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable as _, Sizable as _, WindowExt as _};
+use kit::checkbox;
 
-use super::checkbox;
 use super::chrome::{IconName, icon};
 use super::connection_dialog::{self, md_button};
 use crate::app_state::AppState;

@@ -37,6 +37,7 @@ use gpui::{
 use gpui_component::WindowExt as _;
 use gpui_component::button::ButtonVariant;
 use gpui_component::input::{Input, InputEvent, InputState};
+use kit::toasts::NewToast;
 
 use super::chrome::{BoaIcon, IconName, icon, tooltip};
 use crate::actions::{
@@ -46,7 +47,6 @@ use crate::actions::{
 use crate::app_state::AppState;
 use crate::editor::{SqlEditor, style_runs};
 use crate::models::catalogs::DbKey;
-use crate::models::toasts::NewToast;
 use crate::models::workspaces::now_ms;
 use crate::theme::{self, ActivePalette as _, Palette};
 

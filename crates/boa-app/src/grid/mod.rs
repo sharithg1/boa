@@ -53,9 +53,9 @@ use gpui::{
     UniformListScrollHandle, Window, actions, point, px,
 };
 use gpui_component::input::InputState;
+use kit::toasts::NewToast;
 
 use crate::app_state::AppState;
-use crate::models::toasts::NewToast;
 use crate::views::json_viewer::JsonViewer;
 use crate::views::value_editor::ValueEditor;
 
@@ -565,7 +565,7 @@ impl ResultGrid {
         }
     }
 
-    /// Shows a toast through the app's [`crate::models::toasts::Toasts`].
+    /// Shows a toast through the app's [`kit::toasts::Toasts`].
     fn toast(toast: NewToast, ttl: Option<Duration>, cx: &mut App) {
         let Some(state) = AppState::try_global(cx) else {
             tracing::info!("grid toast (no AppState): {}", toast.title);
@@ -573,7 +573,7 @@ impl ResultGrid {
         };
         let toasts = state.toasts.clone();
         toasts.update(cx, |t, cx| {
-            t.push_for(toast, ttl.or(Some(crate::models::toasts::DEFAULT_TTL)), cx);
+            t.push_for(toast, ttl.or(Some(kit::toasts::DEFAULT_TTL)), cx);
         });
     }
 }

@@ -41,10 +41,10 @@ use boa_core::grid::table_query::{ColumnSort, TableQuery, cycle_sort, sort_state
 use boa_core::model::{QueryResult, Table};
 use boa_core::state::history::OutputEntry;
 use gpui::{App, Context, EventEmitter, Global, Subscription, Task, WeakEntity};
+use kit::toasts::{NewToast, ToastKind};
 
 use super::catalogs::DbKey;
 use super::layout::PanelKind;
-use super::toasts::{NewToast, ToastKind};
 use super::workspaces::{TabId, now_ms};
 use crate::app_state::AppState;
 use crate::grid::error::RunError;

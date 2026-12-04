@@ -41,9 +41,9 @@ use boa_core::state::csv_export::{
 };
 use boa_core::state::history::OutputEntry;
 use gpui::{App, AppContext as _, ClipboardItem, Context, Subscription, Task};
+use kit::toasts::NewToast;
 
 use super::catalogs::DbKey;
-use super::toasts::NewToast;
 use super::workspaces::now_ms;
 use crate::app_state::AppState;
 use crate::grid::error::RunError;

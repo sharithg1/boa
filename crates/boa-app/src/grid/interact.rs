@@ -17,6 +17,7 @@ use gpui_component::input::{InputEvent, InputState};
 use gpui_component::kbd::Kbd;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Icon, Sizable as _};
+use kit::toasts::NewToast;
 
 use super::page::{CopyTarget, Page};
 use super::selection::{Cell, RowClick};
@@ -24,7 +25,6 @@ use super::{
     COPY_TOAST_FOR, CellEditor, ColumnResize, CopyAs, GridEvent, Hit, LONG_VALUE, Overlay,
     ROW_HEIGHT, ResultGrid,
 };
-use crate::models::toasts::NewToast;
 use crate::views::json_viewer::{JsonTarget, JsonViewer, JsonViewerEvent};
 use crate::views::value_editor::{ValueEditor, ValueEditorEvent, ValueTarget};
 

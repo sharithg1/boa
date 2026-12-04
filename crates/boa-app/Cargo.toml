@@ -45,33 +45,20 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-# src/platform/: macOS wake (NSWorkspace) and network-change (SystemConfiguration)
-# notifications for the reconnect loop; terminate.rs: the Dock / logout quit guard
-# (NSApplication). All MIT / Apache-2.0; already in the tree
-# through gpui (objc2 family) and boa-core's deps (system-configuration).
 [target.'cfg(target_os = "macos")'.dependencies]
 # src/updater/install.rs: renameat_with(RENAME_SWAP) swaps the .app bundles (Apache-2.0 / MIT).
 rustix = { version = "1", features = ["fs"] }
-block2 = "0.6"
-core-foundation = "0.9"
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWorkspace"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSNotification", "NSObject", "NSOperation", "NSString"] }
-system-configuration = "0.6"
-
-# Only for the `screenshot` feature (see app.rs).
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
 [features]
 # Environment-driven development hooks (grid/dev.rs: BOA_GRID_*, the editor's
 # BOA_EDITOR_*, views/dev.rs: BOA_DEV_*). Never in release builds.
-dev-hooks = []
+dev-hooks = ["kit/dev"]
 # BOA_SCREENSHOT=out.png renders the main window's first frames to a PNG and
 # quits (GPUI's render_to_image, which needs its test-support feature). For
 # checking the UI from scripts/agents without Screen Recording permission.
 # Native parts (traffic lights, menus) are not in the image. Implies dev-hooks
 # so the state can be scripted before the capture.
-screenshot = ["dev-hooks", "dep:image", "gpui/test-support", "gpui_platform/test-support"]
+screenshot = ["dev-hooks", "kit/screenshot", "gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

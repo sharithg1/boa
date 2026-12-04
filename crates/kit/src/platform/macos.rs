@@ -1,6 +1,7 @@
-//! The macOS observers behind [`super::watch`]. **The only module of the app
-//! allowed `unsafe`** (scoped `#[allow(unsafe_code)]`, approved by the user
-//! for exactly this: sleep/wake and network-change notifications). Keep it
+//! The macOS observers behind [`super::watch`]. **One of the two places in
+//! kit allowed `unsafe`** (scoped `#[allow(unsafe_code)]`, approved by the
+//! user for exactly this: sleep/wake and network-change notifications; the
+//! other is [`super::terminate`]'s hook). Keep it
 //! small; each `unsafe` block says why it is sound.
 
 #![allow(unsafe_code)]

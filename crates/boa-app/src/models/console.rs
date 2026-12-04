@@ -23,10 +23,10 @@ use boa_core::sql::guard::Risk;
 use boa_core::state::guards::{RunContext, RunGuard, check_redis_run, check_run};
 use boa_core::state::history::OutputEntry;
 use gpui::{Context, EventEmitter, SharedString, Task};
+use kit::toasts::NewToast;
 
 use super::catalogs::DbKey;
 use super::layout::PanelKind;
-use super::toasts::NewToast;
 use super::workspaces::{TabId, now_ms};
 use crate::app_state::AppState;
 use crate::grid::error::RunError;

@@ -11,11 +11,13 @@ use gpui::{
     WindowOptions, point, px, size,
 };
 use gpui_component::Root;
+use kit::platform::terminate::TerminateReply;
 
 use crate::actions::*;
 use crate::app_state::{self, AppState};
 use crate::assets::Assets;
-use crate::platform::terminate::{QuitGuard, TerminateReply};
+
+use crate::platform::terminate::QuitGuard;
 use crate::views::root::RootView;
 
 pub const APP_NAME: &str = "Boa";
@@ -70,7 +72,7 @@ pub fn run() {
             state.connections.update(cx, |c, cx| c.watch(cx));
             // Dock → Quit, logout, restart: asked like ⌘Q (platform/terminate.rs).
             let handler = terminate_handler(cx);
-            crate::platform::terminate::intercept(handler);
+            kit::platform::terminate::intercept(handler);
             // The connections open at the last quit.
             state.session.update(cx, |s, cx| s.reconnect(cx));
             // Release builds: check now and then (models/updates.rs).
@@ -344,7 +346,7 @@ fn quit_guard(cx: &mut App) -> Rc<QuitGuard> {
 
 /// The answer to AppKit's terminate requests: Dock → Quit, logging out,
 /// restarting (Tauri `RunEvent::ExitRequested`; installed by `run` through
-/// [`crate::platform::terminate::intercept`]). Keeps the guard's
+/// [`kit::platform::terminate::intercept`]). Keeps the guard's
 /// open-transaction flag in step with the Transactions model and returns a
 /// function that answers without borrowing the `App`
 /// ([`crate::platform::terminate::decide`]): Now with nothing open, once
@@ -628,16 +630,11 @@ mod screenshot {
             // Not `WindowHandle::update`: that leases the root view, and
             // drawing needs it.
             let result = cx.update_window(window.into(), |_, window, cx| {
-                window.refresh();
-                window.draw(cx).clear(cx);
-                window.render_to_image()
+                kit::dev::save_frame(window, cx, &path)
             });
             match result {
-                Ok(Ok(image)) => match image.save(&path) {
-                    Ok(()) => tracing::info!("screenshot written to {}", path.display()),
-                    Err(err) => tracing::error!("saving screenshot: {err}"),
-                },
-                Ok(Err(err)) => tracing::error!("render_to_image: {err:#}"),
+                Ok(Ok(())) => tracing::info!("screenshot written to {}", path.display()),
+                Ok(Err(err)) => tracing::error!("screenshot: {err:#}"),
                 Err(err) => tracing::error!("window gone: {err:#}"),
             }
             cx.update(|cx| cx.quit());

@@ -15,10 +15,10 @@ use boa_core::error::CmdError;
 use boa_core::pg::{ConnectInfo, PingInfo};
 use boa_core::state::reconnect::{RETRY_DELAYS_MS, RecoverOpts, RecoverReason, link_events_for};
 use gpui::{AppContext as _, Entity, Task, TestAppContext};
+use kit::toasts::{ToastKind, Toasts};
 
 use super::*;
 use crate::models::prefs::Prefs;
-use crate::models::toasts::{ToastKind, Toasts};
 
 // ── A scripted backend ────────────────────────────────────────────────────
 
@@ -1055,8 +1055,8 @@ fn restore_reconnects_quietly(cx: &mut TestAppContext) {
 fn a_network_change_checks_once_it_settles(cx: &mut TestAppContext) {
     let env = setup(cx, "failed");
     env.conns.update(cx, |c, cx| {
-        c.on_platform_event(crate::platform::PlatformEvent::NetworkChanged, cx);
-        c.on_platform_event(crate::platform::PlatformEvent::NetworkChanged, cx);
+        c.on_platform_event(kit::platform::PlatformEvent::NetworkChanged, cx);
+        c.on_platform_event(kit::platform::PlatformEvent::NetworkChanged, cx);
     });
     cx.run_until_parked();
     assert_eq!(env.api.ping_calls(), 0);
@@ -1065,7 +1065,7 @@ fn a_network_change_checks_once_it_settles(cx: &mut TestAppContext) {
     assert_eq!(env.state(cx), "connected");
     // A wake-up checks at once.
     env.conns.update(cx, |c, cx| {
-        c.on_platform_event(crate::platform::PlatformEvent::Woke, cx)
+        c.on_platform_event(kit::platform::PlatformEvent::Woke, cx)
     });
     cx.run_until_parked();
     assert_eq!(env.api.ping_calls(), 2);

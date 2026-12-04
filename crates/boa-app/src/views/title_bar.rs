@@ -20,6 +20,7 @@ use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable as _, Sizable as _};
+use kit::toasts::NewToast;
 
 use super::ActiveDb;
 use super::chrome::{self, IconName, WindowDrag, icon, icon_button};
@@ -28,7 +29,6 @@ use crate::app_state::AppState;
 use crate::models::catalogs::DbKey;
 use crate::models::layout::{Layout, PanelKind};
 use crate::models::prefs::RightTab;
-use crate::models::toasts::NewToast;
 use crate::models::workspaces::{TabKind, Workspaces};
 use crate::theme::{self, ActivePalette as _};
 

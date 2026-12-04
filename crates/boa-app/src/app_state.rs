@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use boa_core::backend::Backend;
 use gpui::{App, AppContext as _, Entity, Global};
+use kit::toasts::Toasts;
 
 use crate::models::catalogs::Catalogs;
 use crate::models::connections::{Connections, ConnectionsEvent};
@@ -17,7 +18,6 @@ use crate::models::history::History;
 use crate::models::layout::Layout;
 use crate::models::prefs::Prefs;
 use crate::models::session::Session;
-use crate::models::toasts::Toasts;
 use crate::models::transactions::Transactions;
 use crate::models::updates::Updates;
 use crate::models::workspaces::Workspaces;

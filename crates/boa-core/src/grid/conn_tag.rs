@@ -60,6 +60,38 @@ impl ConnectionColor {
     pub fn hex(self) -> String {
         format!("#{:06x}", self.rgb())
     }
+
+    /// Text colour (`0xRRGGBB`) for a badge filled with this colour: white,
+    /// or near-black on the light ones (yellow, orange), where white would
+    /// fall under WCAG's 3:1 contrast.
+    pub fn badge_text_rgb(self) -> u32 {
+        const WHITE: u32 = 0xffffff;
+        const DARK: u32 = 0x1c1c1f;
+        if contrast(WHITE, self.rgb()) < 3.0 {
+            DARK
+        } else {
+            WHITE
+        }
+    }
+}
+
+/// WCAG 2 relative luminance of `0xRRGGBB`.
+fn luminance(rgb: u32) -> f64 {
+    let channel = |shift: u32| {
+        let c = f64::from((rgb >> shift) & 0xff) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+}
+
+/// WCAG 2 contrast ratio between two `0xRRGGBB` colours (1 to 21).
+fn contrast(a: u32, b: u32) -> f64 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Environment tag of a connection (production always confirms destructive statements).
@@ -167,6 +199,19 @@ mod tests {
             connection_color(Some(E::Staging), Some("chartreuse")),
             Some(C::Orange)
         );
+    }
+
+    #[test]
+    fn badge_text_is_dark_only_on_the_light_colours() {
+        let dark: Vec<_> = C::ALL
+            .into_iter()
+            .filter(|c| c.badge_text_rgb() != 0xffffff)
+            .collect();
+        assert_eq!(dark, [C::Orange, C::Yellow]);
+        for c in C::ALL {
+            assert!(contrast(c.badge_text_rgb(), c.rgb()) >= 3.0, "{c:?}");
+        }
+        assert!((contrast(0xffffff, 0x000000) - 21.0).abs() < 1e-9);
     }
 
     #[test]

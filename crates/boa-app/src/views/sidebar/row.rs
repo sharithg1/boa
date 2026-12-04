@@ -103,7 +103,9 @@ pub fn connection_tag(conn: &ConnInfo, cx: &App) -> Option<Div> {
     let p = cx.palette();
     let mut tag = div().flex().flex_none().items_center().gap(px(4.));
     if let Some(env) = conn.environment {
-        let bg = conn.color.map_or(p.dim, |c| rgb_color(c.rgb()));
+        let (bg, fg) = conn.color.map_or((p.dim, gpui::white()), |c| {
+            (rgb_color(c.rgb()), rgb_color(c.badge_text_rgb()))
+        });
         tag = tag.child(
             div()
                 .flex_none()
@@ -115,7 +117,7 @@ pub fn connection_tag(conn: &ConnInfo, cx: &App) -> Option<Div> {
                 .text_size(px(9.5))
                 .line_height(px(10.))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(gpui::white())
+                .text_color(fg)
                 .child(env.badge()),
         );
     }

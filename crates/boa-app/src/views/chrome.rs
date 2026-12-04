@@ -79,6 +79,8 @@ pub enum BoaIcon {
     History,
     /// Lucide `undo-2` (revert all changes).
     Undo2,
+    /// Lucide `coffee` (Keep Mac Awake).
+    Coffee,
     /// The PostgreSQL elephant (Simple Icons, CC0): PostgreSQL connections.
     Postgres,
     /// The Redis logo (Simple Icons, CC0): Redis connections.
@@ -89,6 +91,7 @@ impl BoaIcon {
     pub const ALL: &[BoaIcon] = &[
         BoaIcon::History,
         BoaIcon::Undo2,
+        BoaIcon::Coffee,
         BoaIcon::Postgres,
         BoaIcon::Redis,
     ];
@@ -98,6 +101,7 @@ impl BoaIcon {
         match self {
             BoaIcon::History => "icons/history.svg",
             BoaIcon::Undo2 => "icons/undo-2.svg",
+            BoaIcon::Coffee => "icons/coffee.svg",
             BoaIcon::Postgres => "icons/postgresql.svg",
             BoaIcon::Redis => "icons/redis.svg",
         }

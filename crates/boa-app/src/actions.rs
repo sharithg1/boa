@@ -44,6 +44,9 @@ actions!(
         CloseWindow,
         /// ⌃⌘F / View → Enter Full Screen.
         ToggleFullScreen,
+        /// Boa → Keep Mac Awake, the status bar's cup, the palette: no idle
+        /// sleep while on (`models::keep_awake`).
+        ToggleKeepAwake,
     ]
 );
 

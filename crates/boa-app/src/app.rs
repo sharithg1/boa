@@ -210,6 +210,12 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &Minimize, cx| with_active_window(cx, |w| w.minimize_window()));
     cx.on_action(|_: &Zoom, cx| with_active_window(cx, |w| w.zoom_window()));
     cx.on_action(|_: &ToggleFullScreen, cx| with_active_window(cx, |w| w.toggle_fullscreen()));
+    cx.on_action(|_: &ToggleKeepAwake, cx| {
+        if let Some(state) = AppState::try_global(cx) {
+            let keep_awake = state.keep_awake.clone();
+            keep_awake.update(cx, |k, cx| k.toggle(cx));
+        }
+    });
     // ⌘K / ⌘P and ⌘⌥E from a gpui-component dialog (bound in its `Dialog`
     // context, see keymap): the main window's root isn't on the dialog's
     // dispatch path, so they end here. In the `Workspace` context the root
@@ -474,18 +480,28 @@ fn with_main_root(
 /// calls this when its bounds or activation change and the menu bar is set
 /// again when the label must change.
 pub fn sync_full_screen_menu(full_screen: bool, cx: &mut App) {
+    sync_menus(cx, |m| m.full_screen = full_screen);
+}
+
+/// Applies `change` to what the menu bar shows, and sets the menus again
+/// if that changed.
+pub fn sync_menus(cx: &mut App, change: impl FnOnce(&mut MenuState)) {
     let shown = cx.default_global::<MenuState>();
-    if shown.full_screen == full_screen {
-        return;
+    let before = *shown;
+    change(shown);
+    let after = *shown;
+    if after != before {
+        cx.set_menus(app_menus_for(after));
     }
-    shown.full_screen = full_screen;
-    cx.set_menus(app_menus_for(full_screen));
 }
 
 /// What the menu bar shows that depends on state.
-#[derive(Debug, Default)]
-struct MenuState {
-    full_screen: bool,
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct MenuState {
+    /// View's item reads Exit Full Screen.
+    pub full_screen: bool,
+    /// Boa → Keep Mac Awake has its check.
+    pub keep_awake: bool,
 }
 
 impl Global for MenuState {}
@@ -512,19 +528,22 @@ pub fn main_window(cx: &App) -> Option<WindowHandle<Root>> {
 }
 
 /// The menu bar, as updater.rs builds it (Tauri's default menu with About Boa
-/// and Check for Updates… at the top of the app menu), plus Settings… (⌘,).
+/// and Check for Updates… at the top of the app menu), plus Settings… (⌘,)
+/// and Keep Mac Awake.
 pub fn app_menus() -> Vec<Menu> {
-    app_menus_for(false)
+    app_menus_for(MenuState::default())
 }
 
-/// [`app_menus`] with View's item labelled for `full_screen`.
-pub fn app_menus_for(full_screen: bool) -> Vec<Menu> {
+/// [`app_menus`] with View's item labelled for `shown.full_screen` and
+/// Keep Mac Awake checked while on.
+pub fn app_menus_for(shown: MenuState) -> Vec<Menu> {
     vec![
         Menu::new(APP_NAME).items([
             MenuItem::action("About Boa", About),
             MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Settings…", ToggleSettings),
+            MenuItem::action("Keep Mac Awake", ToggleKeepAwake).checked(shown.keep_awake),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
@@ -545,7 +564,7 @@ pub fn app_menus_for(full_screen: bool) -> Vec<Menu> {
             MenuItem::os_action("Select All", EditSelectAll, OsAction::SelectAll),
         ]),
         Menu::new("View").items([MenuItem::action(
-            full_screen_label(full_screen),
+            full_screen_label(shown.full_screen),
             ToggleFullScreen,
         )]),
         Menu::new("Window").items([

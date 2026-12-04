@@ -15,6 +15,7 @@ use crate::models::catalogs::Catalogs;
 use crate::models::connections::{Connections, ConnectionsEvent};
 use crate::models::exports::Exports;
 use crate::models::history::History;
+use crate::models::keep_awake::KeepAwake;
 use crate::models::layout::Layout;
 use crate::models::prefs::Prefs;
 use crate::models::session::Session;
@@ -51,6 +52,7 @@ pub struct AppState {
     pub exports: Entity<Exports>,
     pub session: Entity<Session>,
     pub updates: Entity<Updates>,
+    pub keep_awake: Entity<KeepAwake>,
 }
 
 impl Global for AppState {}
@@ -88,6 +90,7 @@ impl AppState {
             exports: cx.new(|_| Exports::load(config_dir)),
             session: cx.new(|_| Session::new(config_dir)),
             updates: cx.new(|_| Updates::new()),
+            keep_awake: cx.new(|_| KeepAwake::new()),
         };
         cx.set_global(state.clone());
         state.catalogs.update(cx, |c, cx| c.watch(cx));
@@ -103,6 +106,12 @@ impl AppState {
             if let ConnectionsEvent::Deleted { id } = event {
                 workspaces.update(cx, |w, cx| w.forget_connection(id, cx));
             }
+        })
+        .detach();
+        // Boa → Keep Mac Awake shows a check while on.
+        cx.observe(&state.keep_awake, |keep_awake, cx| {
+            let on = keep_awake.read(cx).is_on();
+            crate::app::sync_menus(cx, |m| m.keep_awake = on);
         })
         .detach();
         // The last session (tabs, SQL, filters, panels), before any window.

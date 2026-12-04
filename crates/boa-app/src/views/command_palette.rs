@@ -4,7 +4,7 @@
 //! then every table and view of the connected databases ("All tables");
 //! otherwise fuzzy matches on the table name (highlighted, ranked first) or
 //! on "schema.table database connection". Commands ("Actions": Query
-//! History) follow the tables when every typed word starts one of their
+//! History, Keep Mac Awake) follow the tables when every typed word starts one of their
 //! words. ↑ ↓ / Tab ⇧Tab move (wrapping), ⏎ opens the table (pinned) or runs
 //! the action, Esc or a click outside closes.
 //!
@@ -71,6 +71,8 @@ pub struct PaletteGroup {
 pub enum ActionKind {
     /// Opens Query History (`openHistory`).
     History,
+    /// Turns Keep Mac Awake on or off ([`crate::models::keep_awake`]).
+    KeepAwake,
 }
 
 /// A command listed after the tables (CommandPalette.tsx `ACTIONS`).
@@ -84,13 +86,30 @@ pub struct PaletteAction {
 }
 
 /// The palette's commands.
-pub const ACTIONS: [PaletteAction; 1] = [PaletteAction {
-    id: "history",
-    label: "Query History",
-    keys: "⌘⌥E",
-    words: &["query", "history", "recent", "statements", "log", "sql"],
-    kind: ActionKind::History,
-}];
+pub const ACTIONS: [PaletteAction; 2] = [
+    PaletteAction {
+        id: "history",
+        label: "Query History",
+        keys: "⌘⌥E",
+        words: &["query", "history", "recent", "statements", "log", "sql"],
+        kind: ActionKind::History,
+    },
+    PaletteAction {
+        id: "keep-awake",
+        label: "Toggle Keep Mac Awake",
+        keys: "",
+        words: &[
+            "toggle",
+            "keep",
+            "mac",
+            "awake",
+            "sleep",
+            "caffeinate",
+            "coffee",
+        ],
+        kind: ActionKind::KeepAwake,
+    },
+];
 
 /// The commands whose words every typed word starts (`matchActions`); none
 /// for an empty query.
@@ -481,6 +500,7 @@ impl CommandPalette {
             }
             Choice::Action(a) => match a.kind {
                 ActionKind::History => state.history.update(cx, |h, cx| h.set_open(true, cx)),
+                ActionKind::KeepAwake => state.keep_awake.update(cx, |k, cx| k.toggle(cx)),
             },
         }
     }
@@ -632,6 +652,7 @@ impl CommandPalette {
     ) -> AnyElement {
         let icon_el = match a.kind {
             ActionKind::History => BoaIcon::History.icon(),
+            ActionKind::KeepAwake => BoaIcon::Coffee.icon(),
         };
         Self::row_shell(i, selected, p, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.choose(Choice::Action(a), cx)))

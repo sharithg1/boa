@@ -10,6 +10,7 @@
 //! connection; running CSV exports (file, rows, size, Cancel) show left of
 //! the caret ([`super::csv_export::export_status`]); "Restart to update"
 //! shows once an update is downloaded ([`super::about::update_pill`]).
+//! The cup at the right end toggles Keep Mac Awake ([`keep_awake_toggle`]).
 
 use gpui::prelude::*;
 use gpui::{Anchor, App, Context, Div, SharedString, Stateful, Subscription, Window, div, px};
@@ -17,7 +18,7 @@ use gpui_component::Selectable;
 use gpui_component::popover::Popover;
 
 use super::ActiveDb;
-use super::chrome::{IconName, icon};
+use super::chrome::{BoaIcon, IconName, icon};
 use super::sidebar::{row, tree::ConnInfo};
 use crate::app_state::AppState;
 use crate::editor::CaretPos;
@@ -48,6 +49,7 @@ impl StatusBar {
             subscriptions.push(cx.observe(&state.transactions, |_, _, cx| cx.notify()));
             subscriptions.push(cx.observe(&state.exports, |_, _, cx| cx.notify()));
             subscriptions.push(cx.observe(&state.updates, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&state.keep_awake, |_, _, cx| cx.notify()));
         }
         Self {
             caret: None,
@@ -209,7 +211,45 @@ impl Render for StatusBar {
                 d.child(div().px(px(6.)).child("no connection"))
             })
             .children(super::about::update_pill(cx))
+            .child(keep_awake_toggle(cx))
     }
+}
+
+/// The tooltip of the Keep Mac Awake cup.
+pub fn keep_awake_tooltip(on: bool) -> &'static str {
+    if on {
+        "Keeping the Mac awake (click to allow sleep)"
+    } else {
+        "Keep Mac Awake: no idle sleep while on"
+    }
+}
+
+/// The Keep Mac Awake toggle: a cup, lit while on.
+fn keep_awake_toggle(cx: &App) -> Stateful<Div> {
+    let p = cx.palette().clone();
+    let on = AppState::try_global(cx).is_some_and(|s| s.keep_awake.read(cx).is_on());
+    let body = p.body;
+    div()
+        .id("status-keep-awake")
+        .debug_selector(|| "status-keep-awake".into())
+        .flex_none()
+        .size(px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme::radius::MD)
+        .cursor_pointer()
+        .text_color(if on { p.link } else { p.dim })
+        .when(on, |d| d.bg(p.hover))
+        .hover({
+            let hover = p.hover_strong;
+            move |s| s.bg(hover).text_color(if on { p.link } else { body })
+        })
+        .tooltip(super::chrome::tooltip(keep_awake_tooltip(on)))
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::actions::ToggleKeepAwake), cx);
+        })
+        .child(BoaIcon::Coffee.icon().size(px(15.)))
 }
 
 /// Sidebar.tsx `connMeta`: the latency while connected (`"402 ms"`, else

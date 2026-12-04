@@ -18,12 +18,14 @@
 //! | [`exports`] | [`exports::Exports`]: CSV export options (csv-export.json), running exports, cancel | Phase 7 |
 //! | [`session`] | [`session::Session`]: session.json (restore, debounced save, reconnect at launch), localStorage import | Phase 7 |
 //! | [`updates`] | [`updates::Updates`]: update checks, download, restart to update | Phase 8 |
+//! | [`keep_awake`] | [`keep_awake::KeepAwake`]: Keep Mac Awake (no idle sleep while on) | |
 
 pub mod catalogs;
 pub mod connections;
 pub mod console;
 pub mod exports;
 pub mod history;
+pub mod keep_awake;
 pub mod layout;
 pub mod prefs;
 pub mod session;

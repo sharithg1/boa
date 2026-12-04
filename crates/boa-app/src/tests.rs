@@ -623,6 +623,7 @@ fn app_menu_matches_the_tauri_menu(cx: &mut TestAppContext) {
             "Check for Updates…",
             "-",
             "Settings…",
+            "Keep Mac Awake",
             "-",
             "Services",
             "-",
@@ -638,6 +639,41 @@ fn app_menu_matches_the_tauri_menu(cx: &mut TestAppContext) {
         ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"]
     );
     assert_eq!(items(4), ["Minimize", "Zoom", "-", "Close Window"]);
+}
+
+/// The status bar's cup turns Keep Mac Awake on and off, and Boa → Keep Mac
+/// Awake follows with its check.
+#[gpui::test]
+fn the_status_bar_cup_toggles_keep_mac_awake(cx: &mut TestAppContext) {
+    let dir = TempDir::new("keep-awake");
+    init(cx, dir.path());
+    let (_, mut vcx) = open_main(cx);
+    let state = |vcx: &mut VisualTestContext| {
+        vcx.update(|_, cx| {
+            let on = AppState::global(cx).keep_awake.read(cx).is_on();
+            let menu = cx
+                .try_global::<crate::app::MenuState>()
+                .is_some_and(|m| m.keep_awake);
+            (on, menu)
+        })
+    };
+    let click_cup = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        let cup = vcx
+            .debug_bounds("status-keep-awake")
+            .expect("the cup shows");
+        vcx.simulate_click(cup.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+    };
+    assert_eq!(state(&mut vcx), (false, false), "off at launch");
+    click_cup(&mut vcx);
+    assert_eq!(state(&mut vcx), (true, true));
+    // The menu item / palette dispatch the same action.
+    vcx.update(|window, cx| window.dispatch_action(Box::new(crate::actions::ToggleKeepAwake), cx));
+    vcx.run_until_parked();
+    assert_eq!(state(&mut vcx), (false, false));
+    click_cup(&mut vcx);
+    assert_eq!(state(&mut vcx), (true, true));
 }
 
 #[gpui::test]

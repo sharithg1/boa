@@ -15,9 +15,9 @@ use crate::views::root::RootView;
 
 #[test]
 fn page_step_moves_a_page_less_one() {
-    assert_eq!(page_step(480.), 6);
-    assert_eq!(page_step(600.), 8);
-    assert_eq!(page_step(64.), 1);
+    assert_eq!(page_step(480.), 5);
+    assert_eq!(page_step(600.), 7);
+    assert_eq!(page_step(70.), 1);
     assert_eq!(page_step(10.), 1);
     assert_eq!(moved(0, 10, -1), 0);
     assert_eq!(moved(3, 10, 6), 9);
@@ -210,13 +210,13 @@ fn arrows_and_pages_move_the_selection(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("up up up");
     assert_eq!(sel(&mut vcx), 0, "stops at the top");
     // A page: the list's height in rows, less one (680 px dialog at 820 px
-    // high: min(680, 689) − 79 = 601 px → 9 rows → 8).
+    // high: min(680, 689) − 79 = 601 px → 8 rows of 70 px → 7).
     vcx.simulate_keystrokes("pagedown");
-    assert_eq!(sel(&mut vcx), 8);
+    assert_eq!(sel(&mut vcx), 7);
     vcx.simulate_keystrokes("pagedown pagedown pagedown pagedown");
     assert_eq!(sel(&mut vcx), 29, "stops at the bottom");
     vcx.simulate_keystrokes("pageup");
-    assert_eq!(sel(&mut vcx), 21);
+    assert_eq!(sel(&mut vcx), 22);
     // Typing filters (every word, any order) and goes back to the top.
     vcx.simulate_input("t1");
     vcx.run_until_parked();

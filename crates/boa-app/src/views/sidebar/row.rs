@@ -203,13 +203,14 @@ pub fn node_label(node: &Node, cx: &App) -> Div {
     }
 }
 
-/// Plain dim meta text (`text-xs text-dim`).
+/// Plain meta text (`text-xs`), in `faint` rather than `dim` so counts and
+/// column types stay readable (`dim` is ~3.4:1 on the dark sidebar).
 pub fn meta_text(text: impl Into<gpui::SharedString>, cx: &App) -> Div {
     div()
         .flex_none()
         .whitespace_nowrap()
         .text_size(theme::text::XS)
-        .text_color(cx.palette().dim)
+        .text_color(cx.palette().faint)
         .child(text.into())
 }
 

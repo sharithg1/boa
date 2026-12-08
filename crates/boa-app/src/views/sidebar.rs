@@ -526,7 +526,7 @@ impl Sidebar {
             .border_color(if open { p.dim } else { p.border_strong })
             .text_size(theme::text::XS)
             .line_height(px(16.))
-            .text_color(if open { p.soft } else { p.dim })
+            .text_color(if open { p.soft } else { p.faint })
             .cursor_pointer()
             .hover(|s| s.border_color(p.dim).text_color(p.soft))
             .tooltip(chrome::tooltip(format!(

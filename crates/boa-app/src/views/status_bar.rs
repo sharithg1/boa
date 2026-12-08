@@ -179,7 +179,7 @@ impl Render for StatusBar {
             div()
                 .px(px(6.))
                 .text_size(theme::text::XS)
-                .text_color(p.dim)
+                .text_color(p.faint)
                 .when(mono, |d| d.font_family(theme::MONO_FONT))
                 .child(text)
         };
@@ -293,7 +293,7 @@ fn connection_popover(active: &ActiveDb, cutout: gpui::Hsla, cx: &App) -> Popove
         .child(
             div()
                 .text_size(theme::text::XS)
-                .text_color(p.dim)
+                .text_color(p.faint)
                 .child(meta),
         )
         .child(icon(IconName::ChevronDown, 12., p.quiet));

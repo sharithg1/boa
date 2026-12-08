@@ -279,7 +279,7 @@ impl BottomPanel {
                         .flex_none()
                         .font_family(theme::MONO_FONT)
                         .text_size(theme::text::XS)
-                        .text_color(p.dim)
+                        .text_color(p.faint)
                         .child(time_of_day(h.at)),
                 )
                 .child(headline)
@@ -288,7 +288,7 @@ impl BottomPanel {
                         .flex_none()
                         .pl(px(8.))
                         .text_size(theme::text::XS)
-                        .text_color(p.dim)
+                        .text_color(p.faint)
                         .child(output_meta(h)),
                 );
             let details = open.then(|| {

@@ -50,8 +50,9 @@ use crate::models::catalogs::DbKey;
 use crate::models::workspaces::now_ms;
 use crate::theme::{self, ActivePalette as _, Palette};
 
-/// Height of a row of the Query History list (`ROW_H`).
-pub const ROW_H: f32 = 64.;
+/// Height of a row of the Query History list: two 20 px lines of SQL, an
+/// 18 px meta line and 12 px of padding.
+pub const ROW_H: f32 = 70.;
 /// "Statement copied" shows this long.
 pub const COPIED_TOAST_FOR: Duration = Duration::from_millis(2400);
 
@@ -760,12 +761,12 @@ impl QueryHistoryView {
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .h(px(36.))
+                                                .h(theme::text::SM_LINE * 2.)
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
                                                 .font_family(theme::MONO_FONT)
-                                                .text_size(theme::text::XS)
-                                                .line_height(px(18.))
+                                                .text_size(theme::text::SM)
+                                                .line_height(theme::text::SM_LINE)
                                                 .text_color(p.body)
                                                 .child(sql_text(
                                                     &pv.text,
@@ -780,8 +781,8 @@ impl QueryHistoryView {
                                                 .items_center()
                                                 .gap(px(4.))
                                                 .overflow_hidden()
-                                                .text_size(theme::text::XXS)
-                                                .line_height(px(16.))
+                                                .text_size(theme::text::XS)
+                                                .line_height(theme::text::XS_LINE)
                                                 .text_color(p.faint)
                                                 .children(meta),
                                         ),
@@ -853,7 +854,7 @@ impl QueryHistoryView {
                             div()
                                 .truncate()
                                 .text_size(theme::text::XS)
-                                .text_color(p.dim)
+                                .text_color(p.faint)
                                 .child(format!("· {source}")),
                         )
                     }),
@@ -1332,7 +1333,7 @@ impl HistoryPanel {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_size(theme::text::XS)
-                    .text_color(p.dim)
+                    .text_color(p.faint)
                     .when(failed, |d| {
                         d.child(icon(IconName::CircleAlert, 12., p.status_err_text))
                     })

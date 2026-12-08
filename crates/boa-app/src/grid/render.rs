@@ -591,7 +591,7 @@ impl ResultGrid {
         } else if self.error.is_some() {
             Some(("Failed".into(), p.status_err_text))
         } else if let Some(notice) = &self.notice {
-            Some((notice.clone().into(), p.dim))
+            Some((notice.clone().into(), p.faint))
         } else {
             self.page.as_ref().map(|page| {
                 let limit = if page.result.truncated && !page.result.pageable {
@@ -599,7 +599,7 @@ impl ResultGrid {
                 } else {
                     ""
                 };
-                (format!("{} ms{limit}", page.result.ms).into(), p.dim)
+                (format!("{} ms{limit}", page.result.ms).into(), p.faint)
             })
         };
         let busy = self.running;
@@ -689,7 +689,7 @@ impl ResultGrid {
                 d.child(
                     div()
                         .text_size(theme::text::XS)
-                        .text_color(p.dim)
+                        .text_color(p.faint)
                         .truncate()
                         .child(reason),
                 )

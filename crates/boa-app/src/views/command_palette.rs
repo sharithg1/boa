@@ -71,6 +71,8 @@ pub struct PaletteGroup {
 pub enum ActionKind {
     /// Opens Query History (`openHistory`).
     History,
+    /// Opens the colour theme picker (⌘⌥T).
+    ColorTheme,
 }
 
 /// A command listed after the tables (CommandPalette.tsx `ACTIONS`).
@@ -84,13 +86,30 @@ pub struct PaletteAction {
 }
 
 /// The palette's commands.
-pub const ACTIONS: [PaletteAction; 1] = [PaletteAction {
-    id: "history",
-    label: "Query History",
-    keys: "⌘⌥E",
-    words: &["query", "history", "recent", "statements", "log", "sql"],
-    kind: ActionKind::History,
-}];
+pub const ACTIONS: [PaletteAction; 2] = [
+    PaletteAction {
+        id: "history",
+        label: "Query History",
+        keys: "⌘⌥E",
+        words: &["query", "history", "recent", "statements", "log", "sql"],
+        kind: ActionKind::History,
+    },
+    PaletteAction {
+        id: "theme",
+        label: "Color Theme…",
+        keys: "⌘⌥T",
+        words: &[
+            "color",
+            "colour",
+            "theme",
+            "appearance",
+            "dark",
+            "light",
+            "preferences",
+        ],
+        kind: ActionKind::ColorTheme,
+    },
+];
 
 /// The commands whose words every typed word starts (`matchActions`); none
 /// for an empty query.
@@ -281,6 +300,9 @@ pub fn oklch(l: f32, c: f32, hue_deg: f32) -> Hsla {
 /// main.css `--tile-l` / `--tile-c`.
 const TILE_L: f32 = 0.76;
 const TILE_C: f32 = 0.09;
+/// The initial on a tile: `text-background` of the dark theme, in every
+/// theme (the tiles are light in all of them).
+const TILE_TEXT: u32 = 0x151616;
 
 /// chrome.tsx `tileColor`: a name's tile colour.
 pub fn tile_color(name: &str) -> Hsla {
@@ -288,7 +310,7 @@ pub fn tile_color(name: &str) -> Hsla {
 }
 
 /// chrome.tsx `Tile`: a coloured square, with the name's initial from 14 px.
-pub fn tile(name: &str, size: f32, p: &Palette) -> gpui::Div {
+pub fn tile(name: &str, size: f32) -> gpui::Div {
     let initial = name.chars().next().map(|c| c.to_uppercase().to_string());
     div()
         .flex_none()
@@ -298,7 +320,7 @@ pub fn tile(name: &str, size: f32, p: &Palette) -> gpui::Div {
         .justify_center()
         .rounded(if size >= 14. { px(4.) } else { px(3.) })
         .bg(tile_color(name))
-        .text_color(p.background)
+        .text_color(kit::theme::hex(TILE_TEXT))
         .font_weight(FontWeight::SEMIBOLD)
         .text_size(px(if size >= 16. { 10. } else { 9. }))
         .when(size >= 14., |d| d.children(initial))
@@ -481,6 +503,8 @@ impl CommandPalette {
             }
             Choice::Action(a) => match a.kind {
                 ActionKind::History => state.history.update(cx, |h, cx| h.set_open(true, cx)),
+                // After the palette has closed (and given the focus back).
+                ActionKind::ColorTheme => crate::app::open_theme_picker(cx),
             },
         }
     }
@@ -597,7 +621,7 @@ impl CommandPalette {
                             .text_size(theme::text::XS)
                             .line_height(px(16.))
                             .text_color(p.faint)
-                            .child(tile(&it.connection, 10., p))
+                            .child(tile(&it.connection, 10.))
                             .child(div().flex_none().child(it.connection.clone()))
                             .child(div().text_color(p.dim).child("·"))
                             .child(
@@ -632,6 +656,7 @@ impl CommandPalette {
     ) -> AnyElement {
         let icon_el = match a.kind {
             ActionKind::History => BoaIcon::History.icon(),
+            ActionKind::ColorTheme => gpui_component::Icon::new(IconName::Palette),
         };
         Self::row_shell(i, selected, p, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.choose(Choice::Action(a), cx)))
@@ -1057,6 +1082,9 @@ mod tests {
         assert_eq!(match_actions("sql log").len(), 1);
         assert!(match_actions("query xyz").is_empty());
         assert!(match_actions("istory").is_empty());
+        assert_eq!(match_actions("color theme")[0].label, "Color Theme…");
+        assert_eq!(match_actions("theme").len(), 1);
+        assert_eq!(match_actions("hist").len(), 1, "not the theme");
     }
 
     #[test]

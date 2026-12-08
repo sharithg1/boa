@@ -623,6 +623,7 @@ fn app_menu_matches_the_tauri_menu(cx: &mut TestAppContext) {
             "Check for Updates…",
             "-",
             "Settings…",
+            "Color Theme…",
             "-",
             "Services",
             "-",

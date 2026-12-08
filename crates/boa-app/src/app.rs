@@ -217,6 +217,7 @@ pub fn register_app_actions(cx: &mut App) {
     cx.on_action(|_: &TogglePalette, cx| {
         with_main_root(cx, |root, window, cx| root.toggle_palette(window, cx));
     });
+    cx.on_action(|_: &SelectColorTheme, cx| open_theme_picker(cx));
     cx.on_action(|_: &ToggleQueryHistory, cx| {
         with_main_root(cx, |root, window, cx| root.toggle_query_history(window, cx));
     });
@@ -448,6 +449,17 @@ fn with_active_window(cx: &mut App, f: impl FnOnce(&mut gpui::Window) + 'static)
 
 /// Runs `f` on the main window's [`RootView`], after the current dispatch
 /// (the window is being updated while a key or menu item is dispatched).
+/// Opens the colour theme picker over the main window (⌘⌥T, the menu, the
+/// ⌘K palette's "Color Theme…"), bringing the window up from About.
+pub fn open_theme_picker(cx: &mut App) {
+    if let Some(main) = main_window(cx) {
+        cx.defer(move |cx| {
+            main.update(cx, |_, window, _| activate_window(window)).ok();
+        });
+    }
+    with_main_root(cx, |root, window, cx| root.open_theme_picker(window, cx));
+}
+
 fn with_main_root(
     cx: &mut App,
     f: impl FnOnce(&mut RootView, &mut gpui::Window, &mut gpui::Context<RootView>) + 'static,
@@ -525,6 +537,7 @@ pub fn app_menus_for(full_screen: bool) -> Vec<Menu> {
             MenuItem::action("Check for Updates…", CheckForUpdates),
             MenuItem::separator(),
             MenuItem::action("Settings…", ToggleSettings),
+            MenuItem::action("Color Theme…", SelectColorTheme),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),

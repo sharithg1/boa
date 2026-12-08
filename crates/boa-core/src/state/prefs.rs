@@ -157,6 +157,9 @@ pub struct Prefs {
     pub right_panel_width: u32,
     /// Right panel tab last selected.
     pub right_tab: RightTab,
+    /// The colour theme, by kit's theme id ([`DEFAULT_THEME`] when unset). An
+    /// id this version doesn't know is kept, and shows the default theme.
+    pub theme: String,
     /// Fields this version does not know, written back unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -173,8 +176,12 @@ pub const KEPT_ON_RESET: [&str; 7] = [
     "rightTab",
 ];
 
+/// The default colour theme (kit's `DEFAULT_THEME`: boa-core doesn't
+/// depend on kit; boa-app checks they agree).
+pub const DEFAULT_THEME: &str = "default-dark";
+
 /// The JSON names of every known field, in order.
-pub const FIELDS: [&str; 14] = [
+pub const FIELDS: [&str; 15] = [
     "rowLimit",
     "confirmDestructive",
     "recordHistory",
@@ -189,6 +196,7 @@ pub const FIELDS: [&str; 14] = [
     "sidebarWidth",
     "rightPanelWidth",
     "rightTab",
+    "theme",
 ];
 
 impl Default for Prefs {
@@ -209,6 +217,7 @@ impl Default for Prefs {
             sidebar_width: 260,
             right_panel_width: 340,
             right_tab: RightTab::Structure,
+            theme: DEFAULT_THEME.to_owned(),
             extra: Map::new(),
         }
     }
@@ -290,6 +299,12 @@ impl Prefs {
                 "rightPanelWidth" => set_whole(&mut prefs.right_panel_width, &v),
                 // Outside RIGHT_TABS: the default (TS load()).
                 "rightTab" => set(&mut prefs.right_tab, &v),
+                // A string; an empty one is the default.
+                "theme" => {
+                    if let Some(id) = v.as_str().filter(|id| !id.is_empty()) {
+                        prefs.theme = id.to_owned();
+                    }
+                }
                 _ => {
                     prefs.extra.insert(key, v);
                 }
@@ -519,7 +534,7 @@ mod tests {
         }
     }
 
-    const DEFAULT_JSON: &str = r#"{"rowLimit":500,"confirmDestructive":true,"recordHistory":true,"historyDays":30,"sidebarRowCounts":true,"sidebarViews":true,"recentCount":5,"connectionOrder":[],"treeExpanded":{},"scopes":{},"bottomHeight":280,"sidebarWidth":260,"rightPanelWidth":340,"rightTab":"structure"}"#;
+    const DEFAULT_JSON: &str = r#"{"rowLimit":500,"confirmDestructive":true,"recordHistory":true,"historyDays":30,"sidebarRowCounts":true,"sidebarViews":true,"recentCount":5,"connectionOrder":[],"treeExpanded":{},"scopes":{},"bottomHeight":280,"sidebarWidth":260,"rightPanelWidth":340,"rightTab":"structure","theme":"default-dark"}"#;
 
     #[test]
     fn defaults_serialize_like_json_stringify_of_default_prefs() {
@@ -588,6 +603,7 @@ mod tests {
             sidebar_width: 300,
             right_panel_width: 500,
             right_tab: RightTab::History,
+            theme: "solarized-light".into(),
             ..Prefs::default()
         };
         p.set_expanded("conn:a", true);
@@ -603,6 +619,23 @@ mod tests {
         assert_eq!(v["scopes"]["a/db"], json!(["public", "x"]));
         assert_eq!(v["treeExpanded"], json!({"conn:a": true}));
         assert_eq!(v["rightTab"], json!("history"));
+        assert_eq!(v["theme"], json!("solarized-light"));
+    }
+
+    #[test]
+    fn theme_is_any_non_empty_string_else_the_default() {
+        assert_eq!(Prefs::from_json(r#"{"theme":"nord"}"#).theme, "nord");
+        // Unknown ids are kept (a newer version's theme); the app shows the
+        // default for them.
+        assert_eq!(Prefs::from_json(r#"{"theme":"future"}"#).theme, "future");
+        for raw in [
+            r#"{"theme":""}"#,
+            r#"{"theme":7}"#,
+            r#"{"theme":null}"#,
+            "{}",
+        ] {
+            assert_eq!(Prefs::from_json(raw).theme, DEFAULT_THEME, "{raw}");
+        }
     }
 
     #[test]
@@ -712,11 +745,11 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_kept_and_written_back() {
-        let p = Prefs::from_json(r#"{"rowLimit":100,"futureThing":{"x":[1,2]},"theme":"dark"}"#);
+        let p = Prefs::from_json(r#"{"rowLimit":100,"futureThing":{"x":[1,2]},"accent":"blue"}"#);
         assert_eq!(p.extra["futureThing"], json!({"x": [1, 2]}));
         let v: Value = serde_json::from_str(&p.to_json()).unwrap();
         assert_eq!(v["futureThing"], json!({"x": [1, 2]}));
-        assert_eq!(v["theme"], json!("dark"));
+        assert_eq!(v["accent"], json!("blue"));
         assert_eq!(v["rowLimit"], json!(100));
     }
 
@@ -735,6 +768,7 @@ mod tests {
             sidebar_width: 400,
             right_panel_width: 700,
             right_tab: RightTab::Info,
+            theme: "monokai".into(),
             ..Prefs::default()
         };
         p.set_expanded("n", true);
@@ -756,6 +790,8 @@ mod tests {
         assert_eq!(r.sidebar_width, 400);
         assert_eq!(r.right_panel_width, 700);
         assert_eq!(r.right_tab, RightTab::Info);
+        // The theme is a setting: back to the default.
+        assert_eq!(r.theme, DEFAULT_THEME);
         assert_eq!(r.extra, p.extra);
     }
 

@@ -15,6 +15,7 @@ use gpui::{
     App, Context, DispatchPhase, Entity, FocusHandle, Focusable, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Subscription, Window, canvas, div, px,
 };
+use kit::theme::picker::{ThemePicker, ThemePickerEvent};
 use kit::toasts::ToastsView;
 
 use super::bottom_panel::BottomPanel;
@@ -71,6 +72,10 @@ pub struct RootView {
     palette_over: Option<FocusHandle>,
     /// The same for Query History.
     history_over: Option<FocusHandle>,
+    /// The colour theme picker while it is open (⌘⌥T), with its subscription.
+    theme_picker: Option<(Entity<ThemePicker>, Subscription)>,
+    /// The same as `palette_over`, for the theme picker.
+    theme_picker_over: Option<FocusHandle>,
     drag: Option<PanelDrag>,
     _subscriptions: Vec<Subscription>,
 }
@@ -175,6 +180,8 @@ impl RootView {
             palette: None,
             palette_over: None,
             history_over: None,
+            theme_picker: None,
+            theme_picker_over: None,
             drag: None,
         }
     }
@@ -240,6 +247,56 @@ impl RootView {
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let over = self.palette_over.take();
         if self.palette.take().is_some() {
+            self.refocus(over, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// The colour theme picker, while it is open.
+    pub fn theme_picker(&self) -> Option<&Entity<ThemePicker>> {
+        self.theme_picker.as_ref().map(|(view, _)| view)
+    }
+
+    /// ⌘⌥T (VS Code's "Preferences: Color Theme"): kit's theme picker. Moving
+    /// through it previews each theme; Enter saves the `theme` pref, Esc or a
+    /// click outside puts the saved theme back.
+    pub fn open_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_picker.is_some() {
+            return;
+        }
+        if self.palette.take().is_some() {
+            // Replaces the palette (the palette's own action closed it already).
+            self.theme_picker_over = self.palette_over.take();
+        } else {
+            self.theme_picker_over = Self::over_dialog(window, cx);
+        }
+        let view = cx.new(|cx| ThemePicker::new(window, cx));
+        let events = cx.subscribe_in(
+            &view,
+            window,
+            |this, _, event: &ThemePickerEvent, window, cx| match *event {
+                ThemePickerEvent::Preview(t) => theme::set(t.id, cx),
+                ThemePickerEvent::Confirm(t) => {
+                    theme::set(t.id, cx);
+                    this.prefs
+                        .update(cx, |p, cx| p.update(cx, |p| p.theme = t.id.to_owned()));
+                    this.close_theme_picker(window, cx);
+                }
+                ThemePickerEvent::Cancel(t) => {
+                    theme::set(t.id, cx);
+                    this.close_theme_picker(window, cx);
+                }
+            },
+        );
+        let input = view.read(cx).input().clone();
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.theme_picker = Some((view, events));
+        cx.notify();
+    }
+
+    fn close_theme_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self.theme_picker_over.take();
+        if self.theme_picker.take().is_some() {
             self.refocus(over, window, cx);
             cx.notify();
         }
@@ -389,6 +446,7 @@ impl RootView {
     pub fn overlay_open(&self, window: &mut Window, cx: &mut App) -> bool {
         self.palette.is_some()
             || self.query_history.is_some()
+            || self.theme_picker.is_some()
             || gpui_component::WindowExt::has_active_dialog(window, cx)
             || self.grid_overlay_open(cx)
             || window
@@ -760,6 +818,10 @@ impl Render for RootView {
             .children(
                 self.palette()
                     .map(|v| over_dialogs(v.clone(), self.palette_over.is_some())),
+            )
+            .children(
+                self.theme_picker()
+                    .map(|v| over_dialogs(v.clone(), self.theme_picker_over.is_some())),
             )
             .child(self.toasts.clone())
             .children(follow)

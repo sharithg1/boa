@@ -634,3 +634,76 @@ fn the_view_menu_says_exit_full_screen_in_full_screen(cx: &mut TestAppContext) {
     assert!(!vcx.update(|window, _| window.is_fullscreen()));
     assert_eq!(label(cx).as_deref(), Some("Enter Full Screen"));
 }
+
+fn theme_now(vcx: &mut VisualTestContext) -> &'static str {
+    vcx.update(|_, cx| crate::theme::current(cx))
+}
+
+fn theme_pref(vcx: &mut VisualTestContext) -> String {
+    vcx.update(|_, cx| AppState::global(cx).prefs.read(cx).get().theme.clone())
+}
+
+/// ⌘⌥T (VS Code's ⌘K ⌘T): the picker previews as the selection moves, Esc
+/// puts the saved theme back, Enter saves the one picked; the focus goes
+/// back to the editor, and the palette's "Color Theme…" opens it too.
+#[gpui::test]
+fn the_theme_picker_previews_cancels_and_saves(cx: &mut TestAppContext) {
+    let dir = TempDir::new("theme-picker");
+    init(cx, dir.path());
+    let (root, mut vcx) = open_main(cx);
+    let themes = kit::theme::THEMES;
+    assert_eq!(theme_now(&mut vcx), themes[0].id);
+
+    vcx.simulate_keystrokes("cmd-alt-t");
+    draw(&mut vcx);
+    assert!(vcx.update(|_, cx| root.read(cx).theme_picker().is_some()));
+    vcx.simulate_keystrokes("down");
+    draw(&mut vcx);
+    assert_eq!(theme_now(&mut vcx), themes[1].id, "previewed");
+    vcx.simulate_keystrokes("down");
+    draw(&mut vcx);
+    assert_eq!(theme_now(&mut vcx), themes[2].id);
+    assert_eq!(theme_pref(&mut vcx), themes[0].id, "not saved");
+    vcx.simulate_keystrokes("escape");
+    draw(&mut vcx);
+    assert!(vcx.update(|_, cx| root.read(cx).theme_picker().is_none()));
+    assert_eq!(theme_now(&mut vcx), themes[0].id, "back to the saved one");
+    let editor_focused = vcx.update(|window, cx| {
+        let ws = root.read(cx).workspace().read(cx).focus_handle(cx);
+        ws.contains_focused(window, cx)
+    });
+    assert!(editor_focused, "the editor has the focus back");
+
+    // From the palette's action, then a search and Enter.
+    vcx.simulate_keystrokes("cmd-k");
+    draw(&mut vcx);
+    vcx.simulate_input("color theme");
+    draw(&mut vcx);
+    let listed = vcx.update(|_, cx| root.read(cx).palette().unwrap().read(cx).listed(cx));
+    assert_eq!(listed, ["Color Theme…"]);
+    vcx.simulate_keystrokes("enter");
+    draw(&mut vcx);
+    assert!(vcx.update(|_, cx| root.read(cx).palette().is_none()));
+    let picker = vcx.update(|_, cx| root.read(cx).theme_picker().cloned());
+    let picker = picker.expect("the palette opened the picker");
+    vcx.update(|window, cx| picker.update(cx, |p, cx| p.set_query("solarized light", window, cx)));
+    draw(&mut vcx);
+    assert_eq!(theme_now(&mut vcx), "solarized-light");
+    vcx.simulate_keystrokes("enter");
+    draw(&mut vcx);
+    assert!(vcx.update(|_, cx| root.read(cx).theme_picker().is_none()));
+    assert_eq!(theme_now(&mut vcx), "solarized-light");
+    assert_eq!(theme_pref(&mut vcx), "solarized-light", "saved");
+    // The app's palette and gpui-component's follow.
+    let (bg, light) = vcx.update(|_, cx| {
+        use gpui_component::ActiveTheme as _;
+        (cx.theme().background, !cx.theme().is_dark())
+    });
+    assert!(light);
+    assert_eq!(
+        bg,
+        kit::theme::Palette::named("solarized-light")
+            .unwrap()
+            .background
+    );
+}

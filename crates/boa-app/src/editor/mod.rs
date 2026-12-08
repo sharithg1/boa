@@ -265,6 +265,8 @@ impl SqlEditor {
             cx.observe_in(&state, window, |this, _, window, cx| {
                 this.on_selection(window, cx)
             }),
+            // A new colour theme: highlight with its colours.
+            cx.observe_global::<Palette>(Self::on_theme),
         ];
         // The window focuses the workspace right after building it; take
         // the focus once that has happened (React's `autoFocus`).
@@ -365,6 +367,20 @@ impl SqlEditor {
                 .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
             cx.notify();
         }
+    }
+
+    /// The colour theme changed: the highlighter keeps its own copy of the
+    /// palette (it styles runs without an `App`), so give it a new one.
+    fn on_theme(&mut self, cx: &mut Context<Self>) {
+        let palette = cx.palette().clone();
+        if palette == self.palette {
+            return;
+        }
+        self.palette = palette;
+        let factory = self.highlighter_factory();
+        self.state
+            .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
+        cx.notify();
     }
 
     /// The highlighter for this console's language.

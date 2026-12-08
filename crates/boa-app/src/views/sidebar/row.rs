@@ -103,7 +103,9 @@ pub fn connection_tag(conn: &ConnInfo, cx: &App) -> Option<Div> {
     let p = cx.palette();
     let mut tag = div().flex().flex_none().items_center().gap(px(4.));
     if let Some(env) = conn.environment {
-        let (bg, fg) = conn.color.map_or((p.dim, gpui::white()), |c| {
+        // No colour: a grey badge, dark enough for white text on light themes.
+        let grey = if p.is_dark() { p.dim } else { p.quiet };
+        let (bg, fg) = conn.color.map_or((grey, gpui::white()), |c| {
             (rgb_color(c.rgb()), rgb_color(c.badge_text_rgb()))
         });
         tag = tag.child(

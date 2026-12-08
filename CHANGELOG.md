@@ -12,6 +12,14 @@ New shows it again).
 - A release can't be cut without a section for its version
   (`scripts/check-changelog.sh`).
 
+## 0.11.0 - 2026-12-08
+
+### New
+
+- Easier to read: column types, row counts, result timings, the status bar and other details use a lighter grey with more contrast.
+- The editor toolbar's buttons are bigger, so they are easier to click.
+- Query History shows its SQL and details in larger text.
+
 ## 0.10.0 - 2026-12-08
 
 ### New

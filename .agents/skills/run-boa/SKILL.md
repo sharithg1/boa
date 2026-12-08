@@ -115,6 +115,14 @@ Offscreen captures don't include native chrome: traffic lights, the menu bar,
 macOS dialogs and save panels, real trackpad / IME input. For those, ask the
 user before a visible run and say when the window will appear.
 
+Connections are PostgreSQL (the fixtures above), Redis or Snowflake. There is
+no local Snowflake: a real account is the user's to give (key-pair, never
+committed). Never connect a Snowflake connection with browser SSO in a
+scripted run: it opens the user's browser. The dialog's Snowflake form, the
+explorer and read-only table tabs are covered by tests with pretend
+connections (`connection_dialog/tests.rs`, `sidebar/tree_tests.rs`,
+`table_edits/tests.rs`).
+
 ## Dev environment variables
 
 Each is read where its name appears in `crates/` (`git grep '"BOA_'`).

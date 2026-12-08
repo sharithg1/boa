@@ -44,6 +44,9 @@ enum Control {
         fn(&CorePrefs) -> u32,
         fn(&mut CorePrefs, u32),
     ),
+    /// The colour theme: one of kit's themes (the value is its index in
+    /// [`kit::theme::THEMES`]).
+    Theme,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -69,7 +72,16 @@ const HISTORY_DAYS: [(u32, &str); 5] = [
     (0, "Forever"),
 ];
 
-const SECTIONS: [Section; 2] = [
+const SECTIONS: [Section; 3] = [
+    Section {
+        title: "Appearance",
+        rows: &[Row {
+            id: "theme",
+            label: "Color theme",
+            desc: Some("Also ⌘⌥T, which previews each theme as you move through them."),
+            control: Control::Theme,
+        }],
+    },
     Section {
         title: "Sidebar and search",
         rows: &[
@@ -401,8 +413,18 @@ impl SettingsView {
         }
     }
 
-    /// A choice picked from row `id`'s menu.
+    /// A choice picked from row `id`'s menu (for the theme: its index in
+    /// [`kit::theme::THEMES`]).
     pub fn select(&mut self, id: &str, value: u32, cx: &mut Context<Self>) {
+        if let Some(Row {
+            control: Control::Theme,
+            ..
+        }) = Self::row(id)
+            && let Some(theme) = kit::theme::THEMES.get(value as usize)
+        {
+            self.set_pref(cx, move |p| p.theme = theme.id.to_owned());
+            return;
+        }
         if let Some(Row {
             control: Control::Select(choices, _, set),
             ..
@@ -560,7 +582,8 @@ impl SettingsView {
 
     fn section(title: impl Into<SharedString>, rows: Vec<gpui::AnyElement>, cx: &App) -> gpui::Div {
         let p = cx.palette();
-        let divider = gpui::hsla(0., 0., 0.94, 0.07);
+        // main.css's `border-foreground/7` (white on dark themes).
+        let divider = p.body.opacity(0.07);
         let count = rows.len();
         div()
             .mt(px(24.))
@@ -615,6 +638,33 @@ impl SettingsView {
                                         this.update(cx, |this, cx| this.select(id, value, cx)).ok();
                                     },
                                 ),
+                            );
+                        }
+                        menu
+                    })
+                    .into_any_element()
+            }
+            Control::Theme => {
+                let id = row.id;
+                let current = theme::current(cx);
+                let label = kit::theme::find(current).map_or(current, |t| t.name);
+                let this = cx.entity().downgrade();
+                select_trigger(SharedString::from(format!("pref-{id}")), label.into(), &p)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        let mut last = None;
+                        for (i, t) in kit::theme::THEMES.iter().enumerate() {
+                            if last.is_some_and(|a| a != t.appearance) {
+                                menu = menu.separator();
+                            }
+                            last = Some(t.appearance);
+                            let this = this.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(t.name)
+                                    .checked(t.id == current)
+                                    .on_click(move |_, _, cx| {
+                                        this.update(cx, |this, cx| this.select(id, i as u32, cx))
+                                            .ok();
+                                    }),
                             );
                         }
                         menu
@@ -780,7 +830,7 @@ impl SettingsView {
                     .gap(px(12.))
                     .px(px(4.))
                     .py(px(12.))
-                    .child(tile(&name, 16., &p))
+                    .child(tile(&name, 16.))
                     .child(
                         div()
                             .min_w_0()
@@ -1065,9 +1115,23 @@ mod window_tests {
         vcx.update(|_, cx| view.update(cx, |v, cx| v.select("rowLimit", 123, cx)));
         settle(&mut vcx);
         assert_eq!(prefs_json(&dir)["rowLimit"], 5000);
+        // The colour theme: saved by id, and on at once.
+        for (i, t) in kit::theme::THEMES.iter().enumerate() {
+            vcx.update(|_, cx| view.update(cx, |v, cx| v.select("theme", i as u32, cx)));
+            settle(&mut vcx);
+            assert_eq!(prefs_json(&dir)["theme"], t.id);
+            assert_eq!(vcx.update(|_, cx| theme::current(cx)), t.id);
+        }
+        vcx.update(|_, cx| view.update(cx, |v, cx| v.select("theme", 999, cx)));
+        settle(&mut vcx);
+        assert_eq!(
+            prefs_json(&dir)["theme"],
+            kit::theme::THEMES.last().unwrap().id
+        );
         assert_eq!(
             SettingsView::pref_ids(),
             [
+                "theme",
                 "sidebarRowCounts",
                 "sidebarViews",
                 "recentCount",

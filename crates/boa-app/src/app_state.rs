@@ -90,6 +90,8 @@ impl AppState {
             updates: cx.new(|_| Updates::new()),
         };
         cx.set_global(state.clone());
+        // The saved colour theme, before any window, and its changes.
+        crate::theme::follow_prefs(&state.prefs, cx);
         state.catalogs.update(cx, |c, cx| c.watch(cx));
         state.history.update(cx, |h, cx| h.watch(cx));
         let connections = state.connections.clone();

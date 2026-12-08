@@ -28,6 +28,9 @@ actions!(
         CheckForUpdates,
         /// ⌘, / Boa → Settings…: toggles the Settings view of the main window.
         ToggleSettings,
+        /// ⌘⌥T / Boa → Color Theme… / "Color Theme…" in the ⌘K palette:
+        /// opens kit's theme picker over the main window (`RootView`).
+        SelectColorTheme,
         /// ⌘H / Boa → Hide Boa.
         Hide,
         /// ⌥⌘H / Boa → Hide Others.

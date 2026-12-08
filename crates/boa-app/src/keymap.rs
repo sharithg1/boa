@@ -5,7 +5,7 @@
 //! | Context | Set by | Holds |
 //! |---|---|---|
 //! | (none) | | app keys: ⌘Q, ⌘M, ⌘H, ⌥⌘H, ⌃⌘F (a binding without a context counts as the deepest: never bind one a view also binds) |
-//! | [`WORKSPACE`] | the main window's root view | the global shortcuts of App.tsx |
+//! | [`WORKSPACE`] | the main window's root view | the global shortcuts of App.tsx, and ⌘⌥T (colour theme; VS Code's ⌘K ⌘T would make ⌘K wait for a second key) |
 //! | [`SQL_EDITOR`] | the console editor | ⌘↵, Ctrl+Space, Tab (in `SqlEditor > Input`); ↑ ↓ PgUp PgDn Enter Esc in `SqlCompletion > Input`, ↑ ↓ Enter Esc in `StatementChooser > Input`, while open |
 //! | [`RESULT_GRID`] / [`GRID_CELL_EDITOR`] | the result grid / its inline input | DataGrid.tsx keys |
 //! | [`VALUE_EDITOR`] / [`JSON_VIEWER`] | value editor / JSON viewer | ⌘↵, Esc / Esc |
@@ -18,7 +18,8 @@
 //! | [`SCOPE_PICKER`] | scope picker | Enter, Esc (also in its filter box) |
 //! | [`SETTINGS`] | Settings view | ⌘F, Esc |
 //! | [`ABOUT`] | About window | ⌘W (Close Window); Enter is a key-down listener (no repeats) |
-//! | [`DIALOG`] | gpui-component's dialogs | ⌘K ⌘P ⌘⌥E ⌘, (App.tsx takes them over dialogs too) |
+//! | [`DIALOG`] | gpui-component's dialogs | ⌘K ⌘P ⌘⌥E ⌘, ⌘⌥T (App.tsx takes them over dialogs too) |
+//! | `ThemePicker` | kit's colour theme picker | ↑ ↓ Tab ⇧Tab ⌃N ⌃P Enter Esc (kit's `picker::bind_keys`) |
 //!
 //! # Who wins (audit against gpui-component)
 //!
@@ -121,6 +122,8 @@ pub fn init(cx: &mut App) {
     }
     cx.set_global(KeysBound);
     cx.bind_keys(bindings());
+    // The colour theme picker's ↑ ↓ ⏎ Esc (`ThemePicker`, kit's).
+    kit::theme::picker::bind_keys(cx);
     cx.set_global(CurrentKeystroke::default());
     cx.intercept_keystrokes(|event, _, cx| {
         cx.set_global(CurrentKeystroke(Some(event.keystroke.clone())));
@@ -174,6 +177,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-alt-e", ToggleQueryHistory, workspace),
         KeyBinding::new("cmd-o", NewConnection, workspace),
         KeyBinding::new("cmd-,", ToggleSettings, workspace),
+        KeyBinding::new("cmd-alt-t", SelectColorTheme, workspace),
         KeyBinding::new("cmd-t", NewQueryTab, workspace),
         KeyBinding::new("cmd-w", CloseTab, workspace),
         KeyBinding::new("alt-n", NewQueryConsole, workspace),
@@ -194,6 +198,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-p", TogglePalette, dialog),
         KeyBinding::new("cmd-alt-e", ToggleQueryHistory, dialog),
         KeyBinding::new("cmd-,", ToggleSettings, dialog),
+        KeyBinding::new("cmd-alt-t", SelectColorTheme, dialog),
     ];
     // Guard dialogs (GuardDialogs.tsx): Enter is Cancel (focused in the
     // source); Esc closes (gpui-component's Dialog). ⌘⇧↵ / ⌘⇧⌫ answer
@@ -441,6 +446,7 @@ mod tests {
             "cmd-k",
             "cmd-p",
             "cmd-alt-e",
+            "cmd-alt-t",
             "cmd-o",
             "cmd-,",
             "cmd-t",

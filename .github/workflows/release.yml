@@ -15,6 +15,7 @@ on:
       - scripts/bundle.sh
       - scripts/latest-json.sh
       - scripts/check-version.sh
+      - scripts/check-changelog.sh
       - crates/boa-app/bundle/**
   workflow_dispatch:
 

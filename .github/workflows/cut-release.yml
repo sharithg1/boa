@@ -7,7 +7,8 @@ name: Cut release
 # Cargo.lock, commit "Release vX.Y.Z" on main, tag, push both). The push uses
 # the RELEASE_DEPLOY_KEY deploy key, which bypasses the main ruleset (PRs and
 # checks required) and, unlike GITHUB_TOKEN, triggers workflows: the tag push
-# starts Release. See docs/RELEASING.md.
+# starts Release. See docs/RELEASING.md. CHANGELOG.md must already have a
+# section for the new version (release.sh runs scripts/check-changelog.sh).
 
 on:
   workflow_dispatch:

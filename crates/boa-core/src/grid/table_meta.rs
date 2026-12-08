@@ -4,7 +4,7 @@
 
 use super::js::is_js_space;
 use crate::model::{Constraint, ConstraintKind, Table, TableKind};
-use crate::sql::{qualified, quote_ident};
+use crate::sql::Dialect;
 use std::collections::BTreeMap;
 
 /// A folder under a table in the explorer.
@@ -72,6 +72,11 @@ fn by_kind(cs: &[Constraint]) -> Vec<&Constraint> {
 
 /// DataGrip's folders under a table, in its order; empty ones are left out.
 pub fn meta_folders(schema: &str, t: &Table) -> Vec<MetaFolder> {
+    meta_folders_in(schema, t, Dialect::Postgres)
+}
+
+/// [`meta_folders`] in `dialect` (how referenced names are quoted).
+pub fn meta_folders_in(schema: &str, t: &Table, dialect: Dialect) -> Vec<MetaFolder> {
     let cons = by_kind(&t.constraints);
     let of = |kinds: &[ConstraintKind]| -> Vec<&Constraint> {
         cons.iter()
@@ -106,9 +111,13 @@ pub fn meta_folders(schema: &str, t: &Table) -> Vec<MetaFolder> {
         .map(|c| {
             let target = match &c.references {
                 Some(r) if r.schema == schema => {
-                    format!("{}{}", quote_ident(&r.table), cols(&r.columns))
+                    format!("{}{}", dialect.quote_ident(&r.table), cols(&r.columns))
                 }
-                Some(r) => format!("{}{}", qualified(&r.schema, &r.table), cols(&r.columns)),
+                Some(r) => format!(
+                    "{}{}",
+                    dialect.qualified(&r.schema, &r.table),
+                    cols(&r.columns)
+                ),
                 None => "?".into(),
             };
             MetaItem {
@@ -207,7 +216,13 @@ pub fn column_keys(t: &Table) -> BTreeMap<String, KeyKind> {
 /// DDL shaped like the server's (`table_ddl` in `pg/catalog.rs`), from the
 /// introspected metadata. Views have no definition in the metadata.
 pub fn ddl_from_metadata(schema: &str, t: &Table) -> String {
-    let q = qualified(schema, &t.name);
+    ddl_from_metadata_in(schema, t, Dialect::Postgres)
+}
+
+/// [`ddl_from_metadata`] in `dialect`.
+pub fn ddl_from_metadata_in(schema: &str, t: &Table, dialect: Dialect) -> String {
+    let quote_ident = |n: &str| dialect.quote_ident(n);
+    let q = dialect.qualified(schema, &t.name);
     if t.kind == TableKind::View {
         let names: Vec<String> = t.columns.iter().map(|c| quote_ident(&c.name)).collect();
         return format!(

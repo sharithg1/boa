@@ -1,5 +1,5 @@
 //! Boa's backend, without UI: Postgres sessions and query execution
-//! (`pg`), saved connections, query history, SSH tunnels, and the async
+//! (`pg`), Redis (`redis`) and Snowflake (`snowflake`) connections, saved connections, query history, SSH tunnels, and the async
 //! bridge (`backend::Backend`) the GPUI app awaits. See README.md.
 //! The catalog and result types (`model`) are shared by all of them.
 //! Also the UI-independent logic ported from the React app: `sql`
@@ -16,6 +16,7 @@ pub mod history;
 pub mod model;
 pub mod pg;
 pub mod redis;
+pub mod snowflake;
 pub mod sql;
 pub mod ssh;
 pub mod state;

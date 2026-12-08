@@ -32,7 +32,9 @@ pub use crate::model::{
     Column, Constraint, ConstraintKind, ForeignRef, Index, QueryResult, ResultColumn, Schema,
     Table, TableKind, Value,
 };
+pub(crate) use export::temp_path;
 pub use export::{CsvOptions, ExportProgress, ExportResult, write_file_atomic};
+pub(crate) use ops::wait_turn;
 pub use ops::{CancelHandle, cancelled_error};
 
 struct Session {
@@ -1075,6 +1077,7 @@ mod tests {
                 environment: None,
                 color: None,
                 ssh: None,
+                snowflake: None,
             },
             std::env::var("PGPASSWORD").ok(),
         ))
@@ -1350,6 +1353,7 @@ mod tests {
             environment: None,
             color: None,
             ssh: None,
+            snowflake: None,
         };
         let db = config.database.clone();
         let pg = Pg::default();

@@ -301,6 +301,7 @@ fn config(port: u16) -> ConnConfig {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     }
 }
 

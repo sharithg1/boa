@@ -21,6 +21,7 @@
 
 mod chars;
 pub mod complete;
+pub mod dialect;
 pub mod guard;
 pub mod statements;
 pub mod tokenize;
@@ -31,14 +32,16 @@ pub use crate::model::{
 pub use complete::{
     CompleteOptions, Completion, CompletionKind, CompletionResult, complete, match_tier,
 };
+pub use dialect::Dialect;
 pub use guard::{
-    ConfirmOptions, Risk, RiskKind, destructive_risks, needs_confirm, read_only_escape,
+    ConfirmOptions, Risk, RiskKind, destructive_risks, destructive_risks_in, needs_confirm,
+    read_only_escape, snowflake_opens_tx, snowflake_write,
 };
 pub use statements::{
     Span, Statement, TextMetrics, preview, range_outline, range_path, split_statements,
-    statements_at,
+    split_statements_in, statements_at, statements_at_in,
 };
 pub use tokenize::{
     Catalog, KEYWORDS, TYPES, Token, TokenKind, is_keyword, is_type, qualified, quote_ident,
-    tokenize, tokenize_into,
+    tokenize, tokenize_in, tokenize_into, tokenize_into_in,
 };

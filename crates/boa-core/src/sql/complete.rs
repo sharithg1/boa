@@ -24,7 +24,8 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use super::chars::{char_at, char_before, floor_boundary, is_ident, is_ident_start, is_space};
-use super::tokenize::{TYPES, dollar_tag, is_keyword, qualified, quote_ident};
+use super::dialect::{Dialect, SNOWFLAKE_TYPES};
+use super::tokenize::{TYPES, dollar_tag, is_keyword};
 use crate::model::{ConstraintKind, Schema, Table, TableKind};
 
 /// What a completion item is.
@@ -100,6 +101,8 @@ pub struct CompleteOptions {
     pub explicit: bool,
     /// At most this many items.
     pub limit: usize,
+    /// How inserted names are quoted (and which type names are offered).
+    pub dialect: Dialect,
 }
 
 impl Default for CompleteOptions {
@@ -109,6 +112,7 @@ impl Default for CompleteOptions {
             search_path: vec!["public".to_owned()],
             explicit: false,
             limit: 200,
+            dialect: Dialect::Postgres,
         }
     }
 }
@@ -688,6 +692,7 @@ enum Mode {
 
 struct Items {
     items: Vec<(Completion, f64)>,
+    dialect: Dialect,
 }
 
 impl Items {
@@ -732,7 +737,7 @@ impl Items {
                 Completion {
                     label: c.name.clone(),
                     kind: CompletionKind::Column,
-                    insert: quote_ident(&c.name),
+                    insert: self.dialect.quote_ident(&c.name),
                     caret: None,
                     detail: Some(format!("{} · {shown}", c.ty)),
                     pk: c.pk,
@@ -749,9 +754,9 @@ impl Items {
             CompletionKind::Table
         };
         let insert = if qualify {
-            qualified(schema, &t.name)
+            self.dialect.qualified(schema, &t.name)
         } else {
-            quote_ident(&t.name)
+            self.dialect.quote_ident(&t.name)
         };
         self.simple(&t.name, kind, insert, Some(schema.to_owned()), priority);
     }
@@ -842,7 +847,11 @@ pub fn complete(
     let (refs, ctes) = scope(&stmt, &cat);
     let last = pre.last();
 
-    let mut items = Items { items: Vec::new() };
+    let mut items = Items {
+        items: Vec::new(),
+        dialect: opts.dialect,
+    };
+    let quote_ident = |n: &str| opts.dialect.quote_ident(n);
 
     // --- qualified: alias. / table. / schema. / schema.table.
     if !quoted && is_punct(last, ".") && last.is_some_and(|l| l.end == from) {
@@ -917,14 +926,19 @@ pub fn complete(
             items.columns(r.table, r.alias.as_ref().unwrap_or(&r.name), 5.0);
         }
         Mode::Type => {
-            for t in TYPES {
+            let extra = if opts.dialect.is_snowflake() {
+                SNOWFLAKE_TYPES
+            } else {
+                &[]
+            };
+            for t in TYPES.iter().chain(extra) {
                 items.simple(t, CompletionKind::Type, (*t).to_owned(), None, 3.0);
             }
         }
         Mode::Column => {
             // JOIN t ON |: the foreign keys between t and the tables before it, first.
             if is_word(last, &["on"]) {
-                for cond in join_conditions(&refs, pre.len() as isize - 1, upper) {
+                for cond in join_conditions(&refs, pre.len() as isize - 1, upper, opts.dialect) {
                     items.simple(
                         &cond,
                         CompletionKind::Join,
@@ -1019,7 +1033,8 @@ pub fn complete(
 /// `a.x = b.y` conditions for `JOIN t ON`, from the foreign keys either way
 /// between t (the reference ending just before ON, token `on_tok`) and each
 /// table referenced before it; the joined table's side comes first.
-fn join_conditions(refs: &[Ref<'_>], on_tok: isize, upper: bool) -> Vec<String> {
+fn join_conditions(refs: &[Ref<'_>], on_tok: isize, upper: bool, dialect: Dialect) -> Vec<String> {
+    let quote_ident = |n: &str| dialect.quote_ident(n);
     let Some(ji) = refs.iter().position(|r| r.end_tok == on_tok - 1) else {
         return Vec::new();
     };

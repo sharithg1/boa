@@ -64,7 +64,7 @@ fn copy_sql(sql: &str, opts: CsvOptions) -> CmdResult<String> {
 }
 
 /// `dir/.name.<pid>-<nanos>.part`, next to the destination so the rename stays on one volume.
-fn temp_path(dest: &Path) -> CmdResult<PathBuf> {
+pub(crate) fn temp_path(dest: &Path) -> CmdResult<PathBuf> {
     let name = dest
         .file_name()
         .ok_or_else(|| CmdError::msg("Not a file path"))?

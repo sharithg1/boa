@@ -7,12 +7,19 @@
 //! EXPLAIN ANALYZE, which run them), TRUNCATE, DROP of anything, and ALTER
 //! TABLE … DROP COLUMN. Not looked into: the bodies of DO blocks and
 //! functions (they are strings).
+//!
+//! Snowflake ([`destructive_risks_in`]) adds CREATE OR REPLACE (it drops the
+//! object it replaces) and INSERT OVERWRITE (it empties the table first).
+//! Snowflake has no read-only session setting, so read-only connections
+//! refuse what may write instead ([`snowflake_write`]); a read-only role is
+//! the real safeguard.
 
 use std::borrow::Cow;
 
 use super::chars::{is_ident, is_ident_start, is_space};
-use super::statements::split_statements;
-use super::tokenize::{TokenKind, tokenize};
+use super::dialect::Dialect;
+use super::statements::split_statements_in;
+use super::tokenize::{TokenKind, tokenize_in};
 
 /// What kind of destructive statement was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -116,9 +123,9 @@ fn pieces<'a>(s: &'a str, out: &mut Vec<Tok<'a>>) {
 }
 
 /// Significant tokens: no comments or blanks; words lower-cased, one per token.
-fn lex(sql: &str) -> Vec<Tok<'_>> {
+fn lex(sql: &str, dialect: Dialect) -> Vec<Tok<'_>> {
     let mut out = Vec::new();
-    for t in tokenize(sql, None) {
+    for t in tokenize_in(sql, None, dialect) {
         let raw = t.text(sql);
         let kind = match t.kind {
             TokenKind::Comment => continue,
@@ -276,8 +283,91 @@ const DROP_OBJECT_WORDS: &[&str] = &[
     "concurrently",
 ];
 
-fn risks_of(statement: &str, out: &mut Vec<Risk>) {
-    let toks = lex(statement);
+/// Snowflake objects a DROP names, beyond [`DROP_OBJECT_WORDS`].
+const SNOWFLAKE_DROP_WORDS: &[&str] = &[
+    "alert",
+    "dynamic",
+    "external",
+    "file",
+    "format",
+    "iceberg",
+    "integration",
+    "masking",
+    "network",
+    "pipe",
+    "secret",
+    "share",
+    "stage",
+    "stream",
+    "tag",
+    "task",
+    "transient",
+    "warehouse",
+];
+
+/// Snowflake: CREATE OR REPLACE [modifiers] <object> <name>, and INSERT
+/// OVERWRITE INTO <table>.
+fn snowflake_risks_of(toks: &[Tok<'_>], start: usize, add: &mut impl FnMut(RiskKind, String)) {
+    let first = text(toks, start);
+    if first == Some("create")
+        && text(toks, start + 1) == Some("or")
+        && text(toks, start + 2) == Some("replace")
+    {
+        let mut k = start + 3;
+        let mut what = Vec::new();
+        while let Some(t) = toks.get(k)
+            && t.kind == TokKind::Word
+            && (DROP_OBJECT_WORDS.contains(&t.text.as_ref())
+                || SNOWFLAKE_DROP_WORDS.contains(&t.text.as_ref())
+                || matches!(
+                    t.text.as_ref(),
+                    "secure"
+                        | "temporary"
+                        | "temp"
+                        | "volatile"
+                        | "local"
+                        | "global"
+                        | "hybrid"
+                        | "recursive"
+                ))
+        {
+            what.push(t.raw.to_uppercase());
+            k += 1;
+        }
+        let object = if what.is_empty() {
+            "object".to_owned()
+        } else {
+            what.join(" ")
+        };
+        let name = name_at(toks, k).map_or_else(String::new, |(n, _)| format!(" {n}"));
+        let data = if what.iter().any(|w| w == "TABLE") {
+            " and its data"
+        } else {
+            ""
+        };
+        add(
+            RiskKind::Drop,
+            format!("CREATE OR REPLACE drops the existing {object}{name}{data} first"),
+        );
+    }
+    if first == Some("insert") && text(toks, start + 1) == Some("overwrite") {
+        let mut k = start + 2;
+        if matches!(text(toks, k), Some("all" | "first")) {
+            k += 1;
+        }
+        if text(toks, k) == Some("into") {
+            k += 1;
+        }
+        let target = name_at(toks, k).map_or_else(|| "the table".to_owned(), |(n, _)| n);
+        add(
+            RiskKind::Truncate,
+            format!("INSERT OVERWRITE removes every row of {target} first"),
+        );
+    }
+}
+
+fn risks_of(statement: &str, dialect: Dialect, out: &mut Vec<Risk>) {
+    let toks = lex(statement, dialect);
     let Some(start) = body_start(&toks) else {
         return;
     };
@@ -289,6 +379,9 @@ fn risks_of(statement: &str, out: &mut Vec<Risk>) {
         });
     };
     let first = text(&toks, start);
+    if dialect.is_snowflake() {
+        snowflake_risks_of(&toks, start, &mut add);
+    }
 
     if first == Some("truncate") {
         let mut k = start + 1;
@@ -326,7 +419,8 @@ fn risks_of(statement: &str, out: &mut Vec<Risk>) {
         let mut target = vec!["DROP".to_owned()];
         while let Some(t) = toks.get(k)
             && t.kind == TokKind::Word
-            && DROP_OBJECT_WORDS.contains(&t.text.as_ref())
+            && (DROP_OBJECT_WORDS.contains(&t.text.as_ref())
+                || (dialect.is_snowflake() && SNOWFLAKE_DROP_WORDS.contains(&t.text.as_ref())))
         {
             target.push(t.raw.to_uppercase());
             k += 1;
@@ -445,19 +539,82 @@ fn risks_of(statement: &str, out: &mut Vec<Risk>) {
 
 /// Every destructive part of `sql` (one or several statements), in order.
 pub fn destructive_risks(sql: &str) -> Vec<Risk> {
+    destructive_risks_in(sql, Dialect::Postgres)
+}
+
+/// [`destructive_risks`] in `dialect`.
+pub fn destructive_risks_in(sql: &str, dialect: Dialect) -> Vec<Risk> {
     let mut out = Vec::new();
-    for s in split_statements(sql) {
-        risks_of(&sql[s.from..s.to], &mut out);
+    for s in split_statements_in(sql, dialect) {
+        risks_of(&sql[s.from..s.to], dialect, &mut out);
     }
     out
+}
+
+/// Statement heads that only read (or only change the session) in
+/// Snowflake: what a read-only connection runs.
+const SNOWFLAKE_READS: &[&str] = &[
+    "desc", "describe", "explain", "get", "list", "ls", "select", "set", "show", "unset", "use",
+    "values", "with",
+];
+
+/// The first statement of `sql` (Snowflake) that may write, by its leading
+/// keyword(s) upper-cased (`INSERT`, `CREATE`, `CALL`), or None when every
+/// statement only reads: SELECT / WITH, SHOW, DESCRIBE, EXPLAIN, LIST, GET,
+/// USE, SET / UNSET and ALTER SESSION. A query can still call a function
+/// that writes; a read-only role is the real safeguard.
+pub fn snowflake_write(sql: &str) -> Option<String> {
+    let dialect = Dialect::Snowflake;
+    for r in split_statements_in(sql, dialect) {
+        let toks = lex(&sql[r.from..r.to], dialect);
+        let start = toks.iter().position(|t| t.text != "(").unwrap_or(0);
+        let Some(head) = text(&toks, start) else {
+            continue;
+        };
+        if SNOWFLAKE_READS.contains(&head) {
+            // `WITH … INSERT` (Snowflake allows DML after a CTE list).
+            let dml = head == "with"
+                && toks.iter().skip(start + 1).any(|t| {
+                    t.kind == TokKind::Word
+                        && matches!(t.text.as_ref(), "insert" | "update" | "delete" | "merge")
+                });
+            if !dml {
+                continue;
+            }
+        } else if head == "alter" && text(&toks, start + 1) == Some("session") {
+            continue;
+        }
+        let mut words = vec![toks[start].raw.to_uppercase()];
+        if let Some(t) = toks.get(start + 1).filter(|t| t.kind == TokKind::Word)
+            && matches!(head, "create" | "alter" | "drop" | "insert")
+        {
+            words.push(t.raw.to_uppercase());
+        }
+        return Some(words.join(" "));
+    }
+    None
+}
+
+/// `sql` (Snowflake) opens an explicit transaction (`BEGIN`, `BEGIN
+/// TRANSACTION`, `START TRANSACTION`), not a `BEGIN … END` script block.
+pub fn snowflake_opens_tx(sql: &str) -> bool {
+    let dialect = Dialect::Snowflake;
+    split_statements_in(sql, dialect).iter().any(|r| {
+        let toks = lex(&sql[r.from..r.to], dialect);
+        matches!(
+            (text(&toks, 0), text(&toks, 1)),
+            (Some("start"), Some("transaction"))
+                | (Some("begin"), None | Some("transaction" | "work" | "name"))
+        )
+    })
 }
 
 /// Why `sql` would make a read-only session writable (`BEGIN READ WRITE`,
 /// `SET default_transaction_read_only = off`, `set_config(…)`), or None.
 /// Reading the settings (`SHOW`, `current_setting`) is fine.
 pub fn read_only_escape(sql: &str) -> Option<&'static str> {
-    for r in split_statements(sql) {
-        let toks = lex(&sql[r.from..r.to]);
+    for r in split_statements_in(sql, Dialect::Postgres) {
+        let toks = lex(&sql[r.from..r.to], Dialect::Postgres);
         if toks
             .windows(2)
             .any(|w| w[0].text == "read" && w[1].text == "write")
@@ -702,5 +859,95 @@ mod tests {
             "DROP TABLE \"a\"\"b\", `c` cannot be undone"
         );
         assert_eq!(kinds("select 'é'; update t set x = 'ü' where y"), NONE);
+    }
+
+    // ── Snowflake ──
+
+    fn sf_kinds(sql: &str) -> Vec<&'static str> {
+        destructive_risks_in(sql, Dialect::Snowflake)
+            .iter()
+            .map(|r| r.kind.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn snowflake_create_or_replace_and_insert_overwrite_are_destructive() {
+        assert_eq!(sf_kinds("create or replace table t (a int)"), ["drop"]);
+        assert_eq!(
+            destructive_risks_in(
+                "CREATE OR REPLACE TRANSIENT TABLE db.s.t AS SELECT 1",
+                Dialect::Snowflake
+            )[0]
+            .message,
+            "CREATE OR REPLACE drops the existing TRANSIENT TABLE db.s.t and its data first"
+        );
+        assert_eq!(sf_kinds("create or replace view v as select 1"), ["drop"]);
+        assert_eq!(
+            sf_kinds("insert overwrite into t select * from u"),
+            ["truncate"]
+        );
+        assert_eq!(sf_kinds("delete from t"), ["no-where"]);
+        assert_eq!(sf_kinds("drop table t"), ["drop"]);
+        assert_eq!(sf_kinds("create table if not exists t (a int)"), NONE);
+        assert_eq!(sf_kinds("select 'create or replace table t'"), NONE);
+        assert_eq!(sf_kinds("select $$ delete from t $$"), NONE);
+        // Postgres reads CREATE OR REPLACE (functions, views) as before.
+        assert_eq!(kinds("create or replace view v as select 1"), NONE);
+    }
+
+    #[test]
+    fn snowflake_write_detection() {
+        for sql in [
+            "select 1",
+            "  -- c\nSELECT * FROM t",
+            "with a as (select 1) select * from a",
+            "show tables",
+            "describe table t",
+            "desc table t",
+            "explain select 1",
+            "use database x",
+            "use warehouse w",
+            "set x = 1",
+            "list @stage",
+            "alter session set timezone = 'UTC'",
+            "select 1; show schemas",
+        ] {
+            assert_eq!(snowflake_write(sql), None, "{sql}");
+        }
+        for (sql, what) in [
+            ("insert into t values (1)", "INSERT INTO"),
+            ("update t set a = 1", "UPDATE"),
+            (
+                "merge into t using u on t.a = u.a when matched then delete",
+                "MERGE",
+            ),
+            ("create or replace table t (a int)", "CREATE OR"),
+            ("drop table t", "DROP TABLE"),
+            ("alter table t add column b int", "ALTER TABLE"),
+            ("truncate table t", "TRUNCATE"),
+            ("copy into t from @s", "COPY"),
+            ("call proc()", "CALL"),
+            ("grant select on t to role r", "GRANT"),
+            ("select 1; delete from t", "DELETE"),
+            ("with a as (select 1) insert into t select * from a", "WITH"),
+        ] {
+            assert_eq!(snowflake_write(sql).as_deref(), Some(what), "{sql}");
+        }
+    }
+
+    #[test]
+    fn snowflake_transactions_are_recognized() {
+        for sql in [
+            "begin",
+            "BEGIN TRANSACTION",
+            "begin work",
+            "start transaction",
+            "select 1; begin",
+        ] {
+            assert!(snowflake_opens_tx(sql), "{sql}");
+        }
+        for sql in ["select 1", "commit", "begin_date", "select 'begin'"] {
+            assert!(!snowflake_opens_tx(sql), "{sql}");
+        }
     }
 }

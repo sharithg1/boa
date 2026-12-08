@@ -14,6 +14,7 @@
 //! - `BOA_DEV_HISTORY=overlay|panel`: see [`crate::views::query_history::dev`].
 //! - `BOA_DEV_EXPORT=menu|progress|done`: see [`crate::views::csv_export::dev`].
 //! - `BOA_DEV_PALETTE=open|<query>`: see [`crate::views::command_palette::dev`].
+//! - `BOA_DEV_WHATS_NEW=<version>|open|1`: see [`crate::models::whats_new::dev`].
 
 use gpui::App;
 use kit::toasts::{NewToast, ToastKind};

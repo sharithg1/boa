@@ -63,6 +63,8 @@ pub struct RootView {
     status_bar: Entity<StatusBar>,
     settings: Entity<SettingsView>,
     toasts: Entity<ToastsView>,
+    /// The "What's new" card (empty unless it shows).
+    whats_new: Entity<super::whats_new::WhatsNewView>,
     history: Entity<History>,
     /// The Query History overlay while it is open (⌘⌥E), with its subscription.
     query_history: Option<(Entity<QueryHistoryView>, Subscription)>,
@@ -88,6 +90,8 @@ impl RootView {
         let bottom_panel = cx.new(|cx| BottomPanel::new(window, cx));
         let settings = cx.new(|cx| SettingsView::new(window, cx));
         let toasts = cx.new(|cx| ToastsView::new(state.toasts.clone(), cx));
+        let whats_new =
+            cx.new(|cx| super::whats_new::WhatsNewView::new(state.whats_new.clone(), cx));
         let status_bar = cx.new(StatusBar::new);
         super::guard_dialogs::install(window, cx);
         let caret = cx.subscribe(&workspace, |this, _, event: &WorkspaceEvent, cx| {
@@ -175,6 +179,7 @@ impl RootView {
             bottom_panel,
             settings,
             toasts,
+            whats_new,
             history: state.history,
             query_history: None,
             palette: None,
@@ -811,6 +816,7 @@ impl Render for RootView {
             .child(self.status_bar.clone())
             .children(handles)
             .when(settings_open, |d| d.child(self.settings.clone()))
+            .child(self.whats_new.clone())
             .children(
                 self.query_history()
                     .map(|v| over_dialogs(v.clone(), self.history_over.is_some())),

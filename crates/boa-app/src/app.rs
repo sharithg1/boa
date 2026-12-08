@@ -58,6 +58,9 @@ pub fn run() {
             if let Some(home) = crate::models::session::import_home() {
                 crate::models::session::import_local_storage(&dir, &home);
             }
+            // Before anything writes there: an earlier Boa used this dir
+            // (what's new after an update vs. a fresh install).
+            let used_before = boa_core::state::whats_new::used_before(&dir);
             #[cfg(feature = "dev-hooks")]
             let dev_connection = crate::models::connections::dev::seed(&dir);
             let state = match AppState::init(&dir, WINDOW_SIZE.0, cx) {
@@ -90,6 +93,13 @@ pub fn run() {
             if !background() {
                 cx.activate(true);
             }
+            // After an update: what's new, in a card over the main window.
+            let forced = crate::models::whats_new::launch_check_forced();
+            if crate::models::whats_new::launch_check_enabled(cfg!(debug_assertions), forced) {
+                state
+                    .whats_new
+                    .update(cx, |w, cx| w.on_launch(used_before, cx));
+            }
             // Startup time, for docs (`BOA_LOG=info`).
             let _ = window.update(cx, |_, window, _| {
                 window.on_next_frame(move |_, _| {
@@ -102,6 +112,7 @@ pub fn run() {
                 crate::views::tx_controls::dev::apply(cx);
                 crate::views::dev_input::start(window, cx);
                 crate::updater::dev::apply(cx);
+                crate::models::whats_new::dev::apply(cx);
                 if let Some(id) = dev_connection {
                     crate::models::connections::dev::connect_at_launch(
                         &state.connections,
@@ -218,6 +229,7 @@ pub fn register_app_actions(cx: &mut App) {
         with_main_root(cx, |root, window, cx| root.toggle_palette(window, cx));
     });
     cx.on_action(|_: &SelectColorTheme, cx| open_theme_picker(cx));
+    cx.on_action(|_: &WhatsNew, cx| show_whats_new(cx));
     cx.on_action(|_: &ToggleQueryHistory, cx| {
         with_main_root(cx, |root, window, cx| root.toggle_query_history(window, cx));
     });
@@ -460,6 +472,21 @@ pub fn open_theme_picker(cx: &mut App) {
     with_main_root(cx, |root, window, cx| root.open_theme_picker(window, cx));
 }
 
+/// Help → What's New, the ⌘K palette's "What's New": the running version's
+/// notes in the main window's card, bringing the window up from About.
+pub fn show_whats_new(cx: &mut App) {
+    let Some(state) = AppState::try_global(cx) else {
+        return;
+    };
+    let whats_new = state.whats_new.clone();
+    whats_new.update(cx, |w, cx| w.open(cx));
+    if let Some(main) = main_window(cx) {
+        cx.defer(move |cx| {
+            main.update(cx, |_, window, _| activate_window(window)).ok();
+        });
+    }
+}
+
 fn with_main_root(
     cx: &mut App,
     f: impl FnOnce(&mut RootView, &mut gpui::Window, &mut gpui::Context<RootView>) + 'static,
@@ -567,7 +594,7 @@ pub fn app_menus_for(full_screen: bool) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),
         ]),
-        Menu::new("Help").items([]),
+        Menu::new("Help").items([MenuItem::action("What's New", WhatsNew)]),
     ]
 }
 

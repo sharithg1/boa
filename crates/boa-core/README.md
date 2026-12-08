@@ -228,10 +228,13 @@ password) and `BOA_REDIS_AUTH_PORT` (password `boa-secret`) are set, e.g.
 they use db 15 and only `boa_test:*` keys.
 
 The live Snowflake tests (`snowflake::tests::live_*`) run when
-`BOA_SNOWFLAKE_ACCOUNT`, `BOA_SNOWFLAKE_USER`, `BOA_SNOWFLAKE_PRIVATE_KEY_PATH`
-(a PKCS#8 key; `BOA_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` if it is encrypted) and
-`BOA_SNOWFLAKE_DATABASE` are set, with `BOA_SNOWFLAKE_WAREHOUSE` (needed for
-the queries) and optionally `BOA_SNOWFLAKE_ROLE`. They only read (the
+`BOA_SNOWFLAKE_ACCOUNT`, `BOA_SNOWFLAKE_USER`, `BOA_SNOWFLAKE_DATABASE` and a
+way to sign in are set, with `BOA_SNOWFLAKE_WAREHOUSE` (needed for the
+queries) and optionally `BOA_SNOWFLAKE_ROLE`. The sign-in is
+`BOA_SNOWFLAKE_PRIVATE_KEY_PATH` (a PKCS#8 key;
+`BOA_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` if it is encrypted) or else
+`BOA_SNOWFLAKE_PASSWORD`. With MFA (Duo), each password sign-in waits for a
+push to be approved; the tests sign in three times. They only read (the
 explorer, DDL, paging, cancel, a CSV export to a temp file). Browser SSO is
 never tested automatically: it opens a browser.
 

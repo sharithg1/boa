@@ -61,10 +61,11 @@ use crate::tx::TxState;
 
 const SF: Dialect = Dialect::Snowflake;
 
-/// How long signing in may take (key pair, password).
+/// How long a key-pair sign-in may take.
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(30);
-/// Browser SSO: the driver waits 60 s for the browser's answer.
-const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(75);
+/// Browser SSO (the driver waits 60 s for the browser's answer) and
+/// passwords (with MFA, Snowflake waits for the Duo push to be approved).
+const INTERACTIVE_LOGIN_TIMEOUT: Duration = Duration::from_secs(75);
 /// How long `ping` waits.
 const PING_TIMEOUT: Duration = Duration::from_secs(10);
 /// The driver's own wait for a statement's answer. Statements may run long;
@@ -714,10 +715,10 @@ fn client(config: &ConnConfig, password: Option<&str>) -> CmdResult<Client> {
 
 async fn sign_in(client: &Client, auth: SnowflakeAuth) -> CmdResult<Session> {
     let browser = auth == SnowflakeAuth::Browser;
-    let limit = if browser {
-        BROWSER_LOGIN_TIMEOUT
-    } else {
+    let limit = if auth == SnowflakeAuth::KeyPair {
         LOGIN_TIMEOUT
+    } else {
+        INTERACTIVE_LOGIN_TIMEOUT
     };
     match tokio::time::timeout(limit, client.create_session()).await {
         Ok(Ok(s)) => Ok(s),
@@ -733,6 +734,10 @@ async fn sign_in(client: &Client, auth: SnowflakeAuth) -> CmdResult<Session> {
             "28000",
             "The browser sign-in did not finish in time (Snowflake waits 60 seconds)",
         )),
+        Err(_) if auth == SnowflakeAuth::Password => Err(CmdError {
+            hint: Some("With MFA, approve the Duo push on your phone".into()),
+            ..CmdError::code(UNREACHABLE, "Snowflake did not finish the sign-in")
+        }),
         Err(_) => Err(CmdError::code(
             UNREACHABLE,
             "Snowflake did not answer the sign-in",

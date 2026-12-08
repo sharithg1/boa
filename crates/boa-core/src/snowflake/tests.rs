@@ -1,9 +1,11 @@
 //! Unit tests (no server) and live tests against a Snowflake account. The
-//! live tests run only with `BOA_SNOWFLAKE_ACCOUNT`, `BOA_SNOWFLAKE_USER`
-//! and `BOA_SNOWFLAKE_PRIVATE_KEY_PATH` (an unencrypted PKCS#8 key, or set
-//! `BOA_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE`), plus `BOA_SNOWFLAKE_WAREHOUSE`,
-//! optionally `BOA_SNOWFLAKE_ROLE`, and `BOA_SNOWFLAKE_DATABASE` (a database
-//! the role can read). They only read: they create nothing.
+//! live tests run only with `BOA_SNOWFLAKE_ACCOUNT`, `BOA_SNOWFLAKE_USER`,
+//! a way to sign in and `BOA_SNOWFLAKE_DATABASE` (a database the role can
+//! read), plus `BOA_SNOWFLAKE_WAREHOUSE` and optionally `BOA_SNOWFLAKE_ROLE`.
+//! The sign-in is `BOA_SNOWFLAKE_PRIVATE_KEY_PATH` (a PKCS#8 key, with
+//! `BOA_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` if it is encrypted) or else
+//! `BOA_SNOWFLAKE_PASSWORD` (with MFA, each sign-in waits for a Duo push).
+//! They only read: they create nothing.
 
 use super::*;
 use crate::connections::{DbKind, SnowflakeSettings, SslMode};
@@ -462,31 +464,45 @@ async fn unopened_connections_are_not_connected() {
 
 // ── Live ─────────────────────────────────────────────────────────────────
 
-/// The live account's config and key passphrase, or None (tests skip).
+/// The live account's config and its key passphrase or password, or None
+/// (tests skip).
 fn live() -> Option<(ConnConfig, Option<String>, String)> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    let (Some(account), Some(user), Some(key), Some(database)) = (
+    let (Some(account), Some(user), Some(database)) = (
         var("BOA_SNOWFLAKE_ACCOUNT"),
         var("BOA_SNOWFLAKE_USER"),
-        var("BOA_SNOWFLAKE_PRIVATE_KEY_PATH"),
         var("BOA_SNOWFLAKE_DATABASE"),
     ) else {
         eprintln!("BOA_SNOWFLAKE_* not set: skipping");
         return None;
+    };
+    let key = var("BOA_SNOWFLAKE_PRIVATE_KEY_PATH");
+    let (auth, secret) = match (&key, var("BOA_SNOWFLAKE_PASSWORD")) {
+        (Some(_), _) => (
+            SnowflakeAuth::KeyPair,
+            var("BOA_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"),
+        ),
+        (None, Some(password)) => (SnowflakeAuth::Password, Some(password)),
+        (None, None) => {
+            eprintln!(
+                "Neither BOA_SNOWFLAKE_PRIVATE_KEY_PATH nor BOA_SNOWFLAKE_PASSWORD: skipping"
+            );
+            return None;
+        }
     };
     let mut cfg = config(
         SnowflakeSettings {
             account,
             warehouse: var("BOA_SNOWFLAKE_WAREHOUSE"),
             role: var("BOA_SNOWFLAKE_ROLE"),
-            auth: SnowflakeAuth::KeyPair,
-            private_key_path: Some(key),
+            auth,
+            private_key_path: key,
         },
         &user,
     );
     let database = Dialect::Snowflake.object_name(&database);
     cfg.database.clone_from(&database);
-    Some((cfg, var("BOA_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE"), database))
+    Some((cfg, secret, database))
 }
 
 #[tokio::test(flavor = "multi_thread")]

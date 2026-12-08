@@ -22,7 +22,9 @@ scripts/bundle.sh, rehearse-*.sh, latest-json.sh, check-version.sh, release.sh
 The theme, fonts, chrome, toasts, checkbox, panel resize handle, platform
 hooks, the generic updater and the dev input / screenshot tooling are not in
 this repo: they come from [kit](https://github.com/sharithg1/kit), a git
-dependency pinned by `rev` in `crates/boa-app/Cargo.toml` and shared with
+dependency pinned by release tag (`tag = "vX.Y.Z"`, see kit's
+[releases](https://github.com/sharithg1/kit/releases)) in
+`crates/boa-app/Cargo.toml` and shared with
 Civet. kit stays app-agnostic: no Postgres, no Boa wording, no boa-core.
 
 To change kit while working on Boa, clone it next to this repo and point
@@ -33,8 +35,9 @@ Boa at the checkout in `.cargo/config.toml` (gitignored here):
 kit = { path = "../kit" }
 ```
 
-Land the change in kit first (its own CI and PR), then bump the `rev` here
-(both lines: `[dependencies]` and `[dev-dependencies]`) in a Boa PR.
+Land the change in kit first (its own CI and PR) and release it (kit's
+README, "Releases"), then bump the `tag` here (both lines: `[dependencies]`
+and `[dev-dependencies]`) and run `cargo update -p kit` in a Boa PR.
 kit pins gpui / gpui-component with `=`; Boa must pin exactly the same.
 
 ## Requirements

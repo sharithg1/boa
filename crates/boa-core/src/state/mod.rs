@@ -23,3 +23,5 @@ pub mod reconnect;
 pub mod session;
 /// Port of state/tx.ts.
 pub mod tx;
+/// "What's new" after an update: CHANGELOG.md sections and when to show them.
+pub mod whats_new;

@@ -1,0 +1,105 @@
+# Changelog
+
+What's new in each Boa release, for people who use Boa. The app embeds this
+file and shows a release's section once after updating to it (Help → What's
+New shows it again).
+
+- One `## X.Y.Z` section per release (optionally `## X.Y.Z - YYYY-MM-DD`),
+  newest first, with `### New` and `### Fixed` bullet lists. A heading that
+  isn't a version, such as `## Unreleased`, is not shown.
+- User-facing changes only: no CI, refactors or docs. Write a bullet as a
+  plain sentence; the app shows it as text (backticks and `**` are dropped).
+- A release can't be cut without a section for its version
+  (`scripts/check-changelog.sh`).
+
+## 0.10.0 - 2026-12-08
+
+### New
+
+- Colour themes: Dark Modern, Dark+, Monokai, One Dark, Dracula, Nord, Solarized, GitHub and more, in dark and light. Pick one with ⌘⌥T, Boa → Color Theme…, the ⌘K palette or Settings → General; the arrows preview it live.
+- Refresh re-reads a connection's databases, so ones created or dropped since you connected show up without reconnecting.
+
+### Fixed
+
+- Environment badges (PROD, DEV, …) on yellow and orange connection colours use dark text, so they are readable.
+
+## 0.9.0 - 2026-12-03
+
+### New
+
+- The Database Output log is compact: one line per run with its status, time, first line and row count. Click a line to see the whole statement and the error details.
+- A connection's colour now tints its database logo in the explorer and the status bar, instead of a dot that looked like a connection state.
+
+## 0.8.1 - 2026-12-01
+
+### Fixed
+
+- Accepting a keyword completion leaves the caret after a space, so you can keep typing ("sel" + Enter gives "select ").
+
+## 0.8.0 - 2026-11-28
+
+### New
+
+- Redis connections: browse databases and keys grouped by prefix, open a key with the right command for its type, and run redis-cli commands in a console with results as grids. SSH tunnels work too.
+- The explorer shows each connection's database logo (PostgreSQL or Redis).
+- Table tabs give the data more room: pending edits get their own Review / Apply / Discard bar, and the toolbar wraps on narrow windows.
+- New workspaces start with the side panels closed.
+
+### Fixed
+
+- BEGIN, COMMIT, ROLLBACK and other transaction control statements no longer fill up Query History.
+
+## 0.7.0 - 2026-11-26
+
+### New
+
+- Boa is now a native app drawn on the GPU, with no web view: faster to start and lighter on memory. Your connections, query history, settings and open tabs carry over.
+
+## 0.6.2 - 2026-11-25
+
+### Fixed
+
+- A connection that stays unreachable shows one status toast, not a new one for every retry.
+
+## 0.6.1 - 2026-11-20
+
+### New
+
+- The right panel's History tab shows the connection's saved query history, with syntax highlighting and search.
+
+## 0.6.0 - 2026-11-20
+
+### New
+
+- Query history keeps one entry per query, with its latest values, for 30 days. Change the period in Settings → Queries.
+
+## 0.5.0 - 2026-11-20
+
+### New
+
+- A running statement shows a progress bar, a spinner on its tab and the elapsed time.
+- A failed statement shows its error under the editor, not only in the Output log.
+
+## 0.4.1 - 2026-11-18
+
+### Fixed
+
+- The right panel's Info tab no longer shows the connection URL, which could include the password.
+
+## 0.4.0 - 2026-11-17
+
+### New
+
+- Dropped connections reconnect by themselves, and the connections open when you quit are restored at launch.
+- A transaction lost with a dropped connection is reported, instead of statements quietly running on a new session.
+- Connection state shows as a badge on the explorer icon.
+
+## 0.3.0 - 2026-11-16
+
+### New
+
+- Filter and sort table data with a WHERE / ORDER BY bar, or by clicking column headers.
+- The explorer shows indexes, keys, foreign keys and checks, and Boa builds real DDL from the server's definitions.
+- SSH tunnels for connections, through the system ssh and your ~/.ssh/config.
+- Copy as: TSV, CSV, Markdown, JSON, SQL INSERT / UPDATE and IN lists from a grid selection.
+- Boa checks for updates and installs them in the app.

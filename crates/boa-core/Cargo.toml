@@ -25,6 +25,9 @@ rusqlite = { version = "0.40", features = ["bundled"] }
 # Redis connections (redis.rs). BSD-3-Clause.
 redis = { version = "1.8", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"] }
 
+# Release versions in CHANGELOG.md and whats-new.json (state/whats_new.rs). MIT / Apache-2.0.
+semver = "1.0.28"
+
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 futures-executor = "0.3.34"

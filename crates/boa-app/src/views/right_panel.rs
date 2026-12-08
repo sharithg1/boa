@@ -195,7 +195,7 @@ impl RightPanel {
                 .children(
                     count
                         .filter(|c| *c > 0)
-                        .map(|c| div().text_color(p.dim).child(c.to_string())),
+                        .map(|c| div().text_color(p.faint).child(c.to_string())),
                 ),
         )
     }

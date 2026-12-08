@@ -51,6 +51,9 @@ use crate::theme::{self, ActivePalette as _};
 
 /// Toolbar height (`h-9`).
 pub const TOOLBAR_HEIGHT: gpui::Pixels = px(36.);
+/// A toolbar button's hit area: 28 px (the icon stays 14 px), so the
+/// small icons are easy to hit.
+pub const TOOL_BUTTON: gpui::Pixels = px(28.);
 /// The table toolbar's filter of the loaded rows (Workspace.tsx).
 pub const ROW_FILTER_PLACEHOLDER: &str = "Find in loaded rows";
 
@@ -975,7 +978,7 @@ pub fn tool_button_icon(
     div()
         .id(id)
         .flex_none()
-        .size(px(24.))
+        .size(TOOL_BUTTON)
         .rounded(theme::radius::MD)
         .flex()
         .items_center()
@@ -990,8 +993,8 @@ pub fn tool_button_icon(
         .child(icon.size(px(14.)))
 }
 
-/// A menu trigger in a toolbar (Workspace.tsx `TOOL_BTN`: h-6 px-1.5
-/// gap-1 text-xs text-quiet, the foreground on hover, 40 % when disabled):
+/// A menu trigger in a toolbar (Workspace.tsx `TOOL_BTN`, but
+/// [`TOOL_BUTTON`] tall: px-1.5 gap-1 text-xs text-quiet, the foreground on hover, 40 % when disabled):
 /// the label, then a 12 px chevron (`ChevronDown size-3`). `mono`: the
 /// label in Geist Mono (the default-schema picker).
 pub fn tool_menu_trigger(
@@ -1004,7 +1007,7 @@ pub fn tool_menu_trigger(
     let p = cx.palette();
     Button::new(id)
         .ghost()
-        .h(px(24.))
+        .h(TOOL_BUTTON)
         .px(px(6.))
         .rounded(theme::radius::MD)
         .text_color(p.quiet)

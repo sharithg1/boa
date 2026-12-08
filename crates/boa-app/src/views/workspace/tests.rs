@@ -260,6 +260,7 @@ fn live_database(vcx: &mut VisualTestContext) -> Option<DbKey> {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     };
     let backend = vcx.update(|_, cx| AppState::global(cx).backend.clone());
     await_task(

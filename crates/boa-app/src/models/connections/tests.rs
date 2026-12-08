@@ -141,6 +141,7 @@ fn config(id: &str, name: &str) -> ConnConfig {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     }
 }
 

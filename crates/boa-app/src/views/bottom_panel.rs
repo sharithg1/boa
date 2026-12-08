@@ -139,7 +139,14 @@ impl BottomPanel {
                                 reason: CONSOLE_READ_ONLY,
                             },
                         };
-                        self.grid.update(cx, |g, cx| g.set_content(content, cx));
+                        let dialect = AppState::global(cx)
+                            .connections
+                            .read(cx)
+                            .dialect(&c.key.connection_id);
+                        self.grid.update(cx, |g, cx| {
+                            g.set_dialect(dialect);
+                            g.set_content(content, cx);
+                        });
                     }
                 }
                 self.grid.update(cx, |g, cx| g.set_running(running, cx));

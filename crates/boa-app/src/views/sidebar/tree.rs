@@ -12,9 +12,10 @@
 use boa_core::connections::{DbKind, Environment as SavedEnvironment, SslMode};
 use boa_core::grid::conn_tag::{ConnectionColor, Environment, connection_color};
 use boa_core::grid::format::compact_count;
-use boa_core::grid::table_meta::{KeyKind, MetaFolderKind, column_keys, meta_folders};
+use boa_core::grid::table_meta::{KeyKind, MetaFolderKind, column_keys, meta_folders_in};
 use boa_core::model::TableKind;
 use boa_core::redis::{RedisKey, folder_ends};
+use boa_core::sql::Dialect;
 use boa_core::state::prefs::{Prefs, Scope};
 use boa_core::state::session::schema_scope_key;
 use std::collections::BTreeMap;
@@ -62,7 +63,12 @@ impl ConnInfo {
             database: c.default_database(),
             ssl_mode: c.ssl_mode,
             user: c.user.clone(),
-            host: c.host.clone(),
+            // Snowflake: the account (there is no host).
+            host: if c.kind.is_snowflake() {
+                boa_core::snowflake::normalize_account(&c.snowflake().account)
+            } else {
+                c.host.clone()
+            },
             port: c.port,
             state,
             environment: env,
@@ -101,6 +107,13 @@ pub fn encode_uri_component(s: &str) -> String {
 /// store.ts `connectionString`: `postgresql://user@host:port/database` (no
 /// password); Redis: `redis://user@host:port/<index>` (`rediss://` with TLS).
 pub fn connection_string(c: &ConnInfo, database: Option<&str>) -> String {
+    if c.kind == DbKind::Snowflake {
+        return boa_core::snowflake::connection_url(
+            &c.user,
+            &c.host,
+            database.unwrap_or(&c.database),
+        );
+    }
     if c.kind == DbKind::Redis {
         let scheme = match c.ssl_mode {
             SslMode::Disable | SslMode::Prefer => "redis",
@@ -556,7 +569,7 @@ pub fn build(input: &TreeInput<'_>) -> Vec<Node> {
                             out.push(node);
                         }
                         // DataGrip's folders after the columns.
-                        for f in meta_folders(&schema.name, t) {
+                        for f in meta_folders_in(&schema.name, t, Dialect::of(conn.kind)) {
                             let fid = format!("{tid}/#{}", f.kind.label());
                             let mut node = Node::new(
                                 fid.clone(),

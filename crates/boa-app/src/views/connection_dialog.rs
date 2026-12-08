@@ -1,5 +1,5 @@
-//! ConnectionDialog.tsx: add / edit a PostgreSQL or Redis data source (the
-//! type picker, General
+//! ConnectionDialog.tsx: add / edit a PostgreSQL, Redis or Snowflake data
+//! source (the type picker, General
 //! fields, `postgresql://` URL paste, SSL mode, environment tag + colour,
 //! save password, read-only, the SSH tunnel with agent or key-file auth and
 //! a file picker), Test connection, Save (and connect), Delete with a
@@ -12,11 +12,16 @@
 //!
 //! Deviation: the source has no file picker for the key file; a "Browse…"
 //! button next to the field opens one (`cx.prompt_for_paths`), as the plan asks.
+//!
+//! Snowflake (not in the source): an account instead of host and port, the
+//! sign-in method (key pair, browser SSO, password), warehouse and role, the
+//! private key file; no URL, SSL or SSH tunnel (it is HTTPS to the account).
 
 use std::cell::Cell;
 
 use boa_core::connections::{
-    ConnConfig, DbKind, Environment, SavedConnection, SshAuth, SshTunnel, SslMode,
+    ConnConfig, DbKind, Environment, SavedConnection, SnowflakeAuth, SnowflakeSettings, SshAuth,
+    SshTunnel, SslMode,
 };
 use boa_core::grid::conn_tag::{self, ConnectionColor};
 use boa_core::state::conn_url::{
@@ -67,8 +72,27 @@ fn url_placeholder(kind: DbKind) -> &'static str {
     match kind {
         DbKind::Postgres => "postgresql://user:password@host:5432/database",
         DbKind::Redis => "redis://user:password@host:6379/0 (rediss:// for TLS)",
+        // No URL paste for Snowflake (the field is hidden).
+        DbKind::Snowflake => "",
     }
 }
+
+/// The read-only checkbox's tooltip per kind.
+fn read_only_tooltip(kind: DbKind) -> &'static str {
+    match kind {
+        DbKind::Postgres => {
+            "Sessions run with default_transaction_read_only = on: the server refuses writes"
+        }
+        DbKind::Redis => "Commands that write are refused before they are sent",
+        DbKind::Snowflake => SNOWFLAKE_READ_ONLY_NOTE,
+    }
+}
+
+/// What read-only means on Snowflake (no server-side read-only session).
+pub const SNOWFLAKE_READ_ONLY_NOTE: &str = "Statements that may write are refused before they are sent. Snowflake has no read-only session: sign in with a role that can only read for a real safeguard.";
+
+/// The Snowflake account field's placeholder.
+pub const SNOWFLAKE_ACCOUNT_PLACEHOLDER: &str = "myorg-myaccount (or the account URL)";
 
 /// SSH authentications in menu order (`SSH_AUTH`).
 pub const SSH_AUTH: [(SshAuth, &str); 2] = [
@@ -114,10 +138,16 @@ pub enum Field {
     SshPort,
     SshUser,
     SshKey,
+    /// Snowflake's account identifier.
+    SfAccount,
+    SfWarehouse,
+    SfRole,
+    /// Snowflake's private key file (key-pair sign-in).
+    SfKey,
 }
 
 impl Field {
-    pub const ALL: [Field; 11] = [
+    pub const ALL: [Field; 15] = [
         Field::Url,
         Field::Name,
         Field::Host,
@@ -129,6 +159,10 @@ impl Field {
         Field::SshPort,
         Field::SshUser,
         Field::SshKey,
+        Field::SfAccount,
+        Field::SfWarehouse,
+        Field::SfRole,
+        Field::SfKey,
     ];
 }
 
@@ -226,6 +260,7 @@ impl ConnectionDialog {
             .map_or_else(|| blank_config(new_id()), |c| c.config.clone());
         let save_password = editing.as_ref().is_none_or(|c| c.has_password);
         let ssh = cfg.ssh.clone().unwrap_or_else(blank_ssh);
+        let sf = cfg.snowflake();
         let value = |field: Field| -> (String, String) {
             match field {
                 Field::Url => (String::new(), url_placeholder(cfg.kind).into()),
@@ -257,6 +292,19 @@ impl ConnectionDialog {
                 Field::SshKey => (
                     ssh.identity_file.clone().unwrap_or_default(),
                     "~/.ssh/id_ed25519".into(),
+                ),
+                Field::SfAccount => (sf.account.clone(), SNOWFLAKE_ACCOUNT_PLACEHOLDER.into()),
+                Field::SfWarehouse => (
+                    sf.warehouse.clone().unwrap_or_default(),
+                    "the user's default".into(),
+                ),
+                Field::SfRole => (
+                    sf.role.clone().unwrap_or_default(),
+                    "the user's default".into(),
+                ),
+                Field::SfKey => (
+                    sf.private_key_path.clone().unwrap_or_default(),
+                    "~/.ssh/snowflake_key.p8".into(),
                 ),
             }
         };
@@ -383,6 +431,18 @@ impl ConnectionDialog {
         self.test = TestState::Idle;
     }
 
+    fn set_snowflake(&mut self, f: impl FnOnce(&mut SnowflakeSettings)) {
+        let mut sf = self.cfg.snowflake();
+        f(&mut sf);
+        self.cfg.snowflake = Some(sf);
+        self.test = TestState::Idle;
+    }
+
+    /// A Snowflake setting as typed (None when blank).
+    fn optional(text: String) -> Option<String> {
+        (!text.trim().is_empty()).then_some(text)
+    }
+
     /// `set(patch)`: a field changed, so a test result no longer applies.
     fn touched(&mut self, cx: &mut Context<Self>) {
         self.test = TestState::Idle;
@@ -465,6 +525,13 @@ impl ConnectionDialog {
             }
             Field::SshUser => self.set_ssh(|s| s.user = text),
             Field::SshKey => self.set_ssh(|s| s.identity_file = Some(text)),
+            Field::SfAccount => {
+                self.set_snowflake(|s| s.account = text);
+                self.refresh_name_placeholder(window, cx);
+            }
+            Field::SfWarehouse => self.set_snowflake(|s| s.warehouse = Self::optional(text)),
+            Field::SfRole => self.set_snowflake(|s| s.role = Self::optional(text)),
+            Field::SfKey => self.set_snowflake(|s| s.private_key_path = Self::optional(text)),
         }
         self.touched(cx);
     }
@@ -481,8 +548,8 @@ impl ConnectionDialog {
         self.on_change(field, window, cx);
     }
 
-    /// The server type (the PostgreSQL / Redis picker): swaps the fields that
-    /// still hold the other type's defaults (port, user, database, TLS).
+    /// The server type (the PostgreSQL / Redis / Snowflake picker): swaps the
+    /// fields that still hold the other type's defaults (port, user, database, TLS).
     pub fn set_kind(&mut self, kind: DbKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.cfg.kind == kind {
             return;
@@ -546,8 +613,19 @@ impl ConnectionDialog {
         cx.notify();
     }
 
-    /// The key file's "Browse…": a file picker; the chosen path goes in the field.
+    /// Snowflake's sign-in method.
+    pub fn set_snowflake_auth(&mut self, auth: SnowflakeAuth, cx: &mut Context<Self>) {
+        self.set_snowflake(|s| s.auth = auth);
+        cx.notify();
+    }
+
+    /// The SSH key file's "Browse…": a file picker; the chosen path goes in the field.
     pub fn browse_key_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_into(Field::SshKey, window, cx);
+    }
+
+    /// A file picker whose choice goes in `field` (a key file).
+    fn browse_into(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -561,15 +639,28 @@ impl ConnectionDialog {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
-            this.update_in(cx, |this, window, cx| this.set_key_file(&path, window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                this.set_path(field, &path, window, cx);
+            })
+            .ok();
         })
         .detach();
     }
 
-    /// Puts a key path in the field (`~/` for the home directory: ssh expands it).
+    /// Puts a key path in the SSH key field (`~/` for the home directory: ssh expands it).
     pub fn set_key_file(
         &mut self,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_path(Field::SshKey, path, window, cx);
+    }
+
+    /// Puts a path in a key file field, `~/` for the home directory.
+    pub fn set_path(
+        &mut self,
+        field: Field,
         path: &std::path::Path,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -580,9 +671,8 @@ impl ConnectionDialog {
         {
             text = format!("~/{}", rest.display());
         }
-        self.set_text(Field::SshKey, &text, window, cx);
-        self.set_ssh(|s| s.identity_file = Some(text));
-        cx.notify();
+        self.set_text(field, &text, window, cx);
+        self.on_change(field, window, cx);
     }
 
     /// Test connection (`runTest`).
@@ -602,7 +692,10 @@ impl ConnectionDialog {
             this.update(cx, |this, cx| {
                 this.test = match result {
                     Ok(version) => TestState::Ok(version),
-                    Err(e) if e.code.as_deref() == Some("password_required") => {
+                    Err(e)
+                        if e.code.as_deref() == Some("password_required")
+                            && !e.message.contains("passphrase") =>
+                    {
                         TestState::Err("The server asked for a password".into())
                     }
                     Err(e) => TestState::Err(e.message),
@@ -784,6 +877,7 @@ impl ConnectionDialog {
                 .id(match kind {
                     DbKind::Postgres => "kind-postgres",
                     DbKind::Redis => "kind-redis",
+                    DbKind::Snowflake => "kind-snowflake",
                 })
                 .flex()
                 .flex_1()
@@ -985,12 +1079,12 @@ impl Render for ConnectionDialog {
                     .child(DESCRIPTION),
             );
 
-        let url = self
-            .editing
-            .is_none()
+        let redis = self.cfg.kind == DbKind::Redis;
+        let snowflake = self.cfg.kind == DbKind::Snowflake;
+        let sf = self.cfg.snowflake();
+        let url = (self.editing.is_none() && !snowflake)
             .then(|| Self::field("URL", self.text_input(Field::Url, true, &p), cx));
 
-        let redis = self.cfg.kind == DbKind::Redis;
         let ssl = Self::select(
             "ssl-mode",
             self.cfg.ssl_mode,
@@ -1018,25 +1112,44 @@ impl Render for ConnectionDialog {
             .items_center()
             .gap_x(px(20.))
             .gap_y(px(8.))
-            .child(kit::checkbox::sized(
-                check_box("save-password", "Save password", &p)
+            .when(!(snowflake && sf.auth == SnowflakeAuth::Browser), |el| {
+                el.child(kit::checkbox::sized(
+                    check_box(
+                        "save-password",
+                        if snowflake && sf.auth == SnowflakeAuth::KeyPair {
+                            "Save passphrase"
+                        } else {
+                            "Save password"
+                        },
+                        &p,
+                    )
                     .checked(self.save_password)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_save_password(*on, cx))),
-            ))
+                    .on_click(
+                        cx.listener(|this, on: &bool, _, cx| this.set_save_password(*on, cx)),
+                    ),
+                ))
+            })
             .child(
                 div()
                     .id("read-only-wrap")
-                    .tooltip(super::chrome::tooltip(if redis {
-                        "Commands that write are refused before they are sent"
-                    } else {
-                        "Sessions run with default_transaction_read_only = on: the server refuses writes"
-                    }))
+                    .tooltip(super::chrome::tooltip(read_only_tooltip(self.cfg.kind)))
                     .child(kit::checkbox::sized(
                         check_box("read-only", "Read-only", &p)
                             .checked(self.cfg.read_only)
-                            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_read_only(*on, cx))),
+                            .on_click(
+                                cx.listener(|this, on: &bool, _, cx| this.set_read_only(*on, cx)),
+                            ),
                     )),
             );
+
+        let read_only_note = (snowflake && self.cfg.read_only).then(|| {
+            div()
+                .id("snowflake-read-only-note")
+                .mt(px(-4.))
+                .text_size(theme::text::XS)
+                .text_color(p.quiet)
+                .child(SNOWFLAKE_READ_ONLY_NOTE)
+        });
 
         let production = conn_tag::is_production(environment(&self.cfg)).then(|| {
             div()
@@ -1046,7 +1159,183 @@ impl Render for ConnectionDialog {
                 .child("Destructive statements on production always ask for confirmation.")
         });
 
-        let ssh_section = div()
+        let ssh_section = (!snowflake).then(|| self.render_ssh(&ssh, &p, cx));
+
+        let footer = self.render_footer(valid, &p, cx);
+
+        let server = if snowflake {
+            self.render_snowflake(&sf, &p, cx)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(row_port(
+                    Self::field("Host", self.text_input(Field::Host, false, &p), cx),
+                    Self::field("Port", self.text_input(Field::Port, false, &p), cx),
+                ))
+                .child(row2(
+                    Self::field(
+                        if redis {
+                            "User (ACL, optional)"
+                        } else {
+                            "User"
+                        },
+                        self.text_input(Field::User, false, &p),
+                        cx,
+                    ),
+                    Self::field("Password", self.text_input(Field::Password, false, &p), cx),
+                ))
+                .child(row2(
+                    Self::field(
+                        if redis { "Database index" } else { "Database" },
+                        self.text_input(Field::Database, false, &p),
+                        cx,
+                    ),
+                    Self::field(if redis { "TLS" } else { "SSL" }, ssl, cx),
+                ))
+        };
+
+        div()
+            .id("connection-dialog")
+            .track_focus(&self.focus_handle)
+            .max_h(max_h)
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .text_color(p.body)
+            .child(header)
+            .child(self.render_kinds(cx))
+            .children(url)
+            .child(Self::field(
+                "Name",
+                self.text_input(Field::Name, false, &p),
+                cx,
+            ))
+            .child(server)
+            .child(row2(
+                Self::field("Environment", env, cx),
+                self.render_colors(cx),
+            ))
+            .child(checks)
+            .children(read_only_note)
+            .children(production)
+            .children(ssh_section)
+            .children(self.render_test_result(cx))
+            .child(footer)
+    }
+}
+
+impl ConnectionDialog {
+    /// Snowflake's account, sign-in, database, warehouse and role.
+    fn render_snowflake(
+        &self,
+        sf: &SnowflakeSettings,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let row2 = |a: gpui::Div, b: gpui::Div| {
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(a.flex_1().flex_basis(px(0.)))
+                .child(b.flex_1().flex_basis(px(0.)))
+        };
+        let auth = Self::select(
+            "snowflake-auth",
+            sf.auth,
+            SnowflakeAuth::ALL.map(|a| (a, a.label())).to_vec(),
+            |this, auth, cx| this.set_snowflake_auth(auth, cx),
+            cx,
+        );
+        let password = match sf.auth {
+            SnowflakeAuth::KeyPair => Some("Key passphrase (if encrypted)"),
+            SnowflakeAuth::Password => Some("Password"),
+            SnowflakeAuth::Browser => None,
+        };
+        let auth = Self::field("Authentication", auth, cx);
+        // Authentication with its secret beside it (browser SSO has none).
+        let sign_in = match password {
+            Some(label) => row2(
+                auth,
+                Self::field(label, self.text_input(Field::Password, false, p), cx),
+            ),
+            None => auth,
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(Self::field(
+                "Account",
+                self.text_input(Field::SfAccount, false, p),
+                cx,
+            ))
+            .child(row2(
+                Self::field("User", self.text_input(Field::User, false, p), cx),
+                Self::field("Database", self.text_input(Field::Database, false, p), cx),
+            ))
+            .child(row2(
+                Self::field(
+                    "Warehouse",
+                    self.text_input(Field::SfWarehouse, false, p),
+                    cx,
+                ),
+                Self::field("Role", self.text_input(Field::SfRole, false, p), cx),
+            ))
+            .child(sign_in)
+            .when(sf.auth == SnowflakeAuth::KeyPair, |el| {
+                el.child(Self::field(
+                    "Private key file (PKCS#8 .p8)",
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().flex_1().min_w_0().child(self.text_input(
+                            Field::SfKey,
+                            true,
+                            p,
+                        )))
+                        .child(
+                            Button::new("browse-snowflake-key")
+                                .outline()
+                                .label("Browse…")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.browse_into(Field::SfKey, window, cx)
+                                })),
+                        ),
+                    cx,
+                ))
+            })
+            .when(sf.auth == SnowflakeAuth::Browser, |el| {
+                el.child(
+                    div()
+                        .mt(px(-4.))
+                        .text_size(theme::text::XS)
+                        .text_color(p.quiet)
+                        .child(
+                            "Connecting opens your browser to sign in with your identity provider.",
+                        ),
+                )
+            })
+    }
+
+    fn render_ssh(&self, ssh: &SshTunnel, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let row2 = |a: gpui::Div, b: gpui::Div| {
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(a.flex_1().flex_basis(px(0.)))
+                .child(b.flex_1().flex_basis(px(0.)))
+        };
+        let row_port = |a: gpui::Div, b: gpui::Div| {
+            div()
+                .flex()
+                .gap(px(12.))
+                .child(a.flex_1())
+                .child(b.w(px(96.)).flex_none())
+        };
+        div()
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -1061,7 +1350,7 @@ impl Render for ConnectionDialog {
                         "Connect through an SSH server, with the system ssh",
                     ))
                     .child(kit::checkbox::sized(
-                        check_box("ssh-enabled", "SSH tunnel", &p)
+                        check_box("ssh-enabled", "SSH tunnel", p)
                             .checked(ssh.enabled)
                             .on_click(
                                 cx.listener(|this, on: &bool, _, cx| this.set_ssh_enabled(*on, cx)),
@@ -1077,11 +1366,11 @@ impl Render for ConnectionDialog {
                     cx,
                 );
                 el.child(row_port(
-                    Self::field("SSH host", self.text_input(Field::SshHost, false, &p), cx),
-                    Self::field("SSH port", self.text_input(Field::SshPort, false, &p), cx),
+                    Self::field("SSH host", self.text_input(Field::SshHost, false, p), cx),
+                    Self::field("SSH port", self.text_input(Field::SshPort, false, p), cx),
                 ))
                 .child(row2(
-                    Self::field("SSH user", self.text_input(Field::SshUser, false, &p), cx),
+                    Self::field("SSH user", self.text_input(Field::SshUser, false, p), cx),
                     Self::field("Authentication", auth, cx),
                 ))
                 .when(ssh.auth == SshAuth::KeyFile, |el| {
@@ -1093,7 +1382,7 @@ impl Render for ConnectionDialog {
                             .child(div().flex_1().min_w_0().child(self.text_input(
                                 Field::SshKey,
                                 true,
-                                &p,
+                                p,
                             )))
                             .child(
                                 Button::new("browse-key")
@@ -1113,9 +1402,11 @@ impl Render for ConnectionDialog {
                         .text_color(p.quiet)
                         .child(SSH_NOTE),
                 )
-            });
+            })
+    }
 
-        let footer = div()
+    fn render_footer(&self, valid: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        div()
             .flex()
             .items_center()
             .justify_between()
@@ -1169,58 +1460,7 @@ impl Render for ConnectionDialog {
                         .disabled(!valid || self.busy)
                         .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
-            );
-
-        div()
-            .id("connection-dialog")
-            .track_focus(&self.focus_handle)
-            .max_h(max_h)
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .text_color(p.body)
-            .child(header)
-            .child(self.render_kinds(cx))
-            .children(url)
-            .child(Self::field(
-                "Name",
-                self.text_input(Field::Name, false, &p),
-                cx,
-            ))
-            .child(row_port(
-                Self::field("Host", self.text_input(Field::Host, false, &p), cx),
-                Self::field("Port", self.text_input(Field::Port, false, &p), cx),
-            ))
-            .child(row2(
-                Self::field(
-                    if redis {
-                        "User (ACL, optional)"
-                    } else {
-                        "User"
-                    },
-                    self.text_input(Field::User, false, &p),
-                    cx,
-                ),
-                Self::field("Password", self.text_input(Field::Password, false, &p), cx),
-            ))
-            .child(row2(
-                Self::field(
-                    if redis { "Database index" } else { "Database" },
-                    self.text_input(Field::Database, false, &p),
-                    cx,
-                ),
-                Self::field(if redis { "TLS" } else { "SSL" }, ssl, cx),
-            ))
-            .child(row2(
-                Self::field("Environment", env, cx),
-                self.render_colors(cx),
-            ))
-            .child(checks)
-            .children(production)
-            .child(ssh_section)
-            .children(self.render_test_result(cx))
-            .child(footer)
+            )
     }
 }
 

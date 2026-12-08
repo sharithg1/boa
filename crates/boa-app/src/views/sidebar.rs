@@ -31,7 +31,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use boa_core::connections::DbKind;
-use boa_core::sql::qualified;
 use boa_core::state::ddl::{DdlAction, DdlRequest, ddl_action};
 use boa_core::state::prefs::apply_order;
 use gpui::prelude::*;
@@ -654,7 +653,10 @@ impl Sidebar {
             NodeKind::Table {
                 key, schema, table, ..
             } => {
-                let select = format!("select * from {};", qualified(schema, table));
+                let dialect = AppState::try_global(cx).map_or_else(Default::default, |s| {
+                    s.connections.read(cx).dialect(&key.connection_id)
+                });
+                let select = format!("select * from {};", dialect.qualified(schema, table));
                 let (key, schema, table) = (key.clone(), schema.clone(), table.clone());
                 let open = {
                     let (key, schema, table) = (key.clone(), schema.clone(), table.clone());
@@ -1086,6 +1088,7 @@ impl Sidebar {
                                 .id(match kind {
                                     DbKind::Postgres => "explorer-add-postgres",
                                     DbKind::Redis => "explorer-add-redis",
+                                    DbKind::Snowflake => "explorer-add-snowflake",
                                 })
                                 .flex()
                                 .items_center()

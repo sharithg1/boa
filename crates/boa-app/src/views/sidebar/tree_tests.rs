@@ -706,3 +706,55 @@ fn redis_databases_list_their_keys_in_folders() {
     r.ssl_mode = SslMode::Require;
     assert_eq!(connection_string(&r, None), "rediss://app@localhost:6379/0");
 }
+
+#[test]
+fn snowflake_databases_list_schemas_and_tables_like_postgres() {
+    let mut s = conn("s1", connected(&["ANALYTICS", "SNOWFLAKE_SAMPLE_DATA"]));
+    s.kind = DbKind::Snowflake;
+    s.database = "ANALYTICS".into();
+    s.host = "myorg-acct".into();
+    s.user = "ANN".into();
+    s.port = 443;
+    let mut cats = Catalogs::new();
+    cats.catalogs.insert(
+        DbKey::new("s1", "ANALYTICS"),
+        Catalog {
+            schema_names: vec!["PUBLIC".into()],
+            schemas: Arc::new(vec![Schema {
+                name: "PUBLIC".into(),
+                tables: vec![Table {
+                    name: "ORDERS".into(),
+                    kind: TableKind::Table,
+                    columns: vec![col("ID", "NUMBER(38,0)", false, true)],
+                    constraints: vec![Constraint {
+                        name: "ORDERS_PK".into(),
+                        kind: ConstraintKind::PrimaryKey,
+                        definition: "PRIMARY KEY (ID)".into(),
+                        columns: vec!["ID".into()],
+                        references: None,
+                    }],
+                    ..Table::default()
+                }],
+            }]),
+            names_loaded: true,
+            loaded: true,
+            ..Catalog::default()
+        },
+    );
+    let prefs = prefs_expanded(&[
+        "s1",
+        "s1/ANALYTICS",
+        "s1/ANALYTICS/PUBLIC",
+        "s1/ANALYTICS/PUBLIC/#table",
+    ]);
+    let nodes = tree(&[s.clone()], &prefs, &cats);
+    let ids = ids(&nodes);
+    assert!(
+        ids.contains(&"s1/ANALYTICS/PUBLIC/#table/ORDERS"),
+        "{ids:?}"
+    );
+    assert_eq!(
+        connection_string(&s, None),
+        "snowflake://ANN@myorg-acct/ANALYTICS"
+    );
+}

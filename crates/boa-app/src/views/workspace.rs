@@ -16,8 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use boa_core::grid::table_query::table_select;
-use boa_core::sql::qualified;
+use boa_core::sql::Dialect;
 use boa_core::state::csv_export::table_owner;
 use gpui::prelude::*;
 use gpui::{
@@ -285,8 +284,12 @@ impl Workspace {
                 .get(&key.connection_id)
                 .is_some_and(|c| c.config.kind.is_redis())
         });
+        let dialect = AppState::try_global(cx).map_or_else(Dialect::default, |s| {
+            s.connections.read(cx).dialect(&key.connection_id)
+        });
         editor.update(cx, |e, cx| {
             e.set_redis(redis, cx);
+            e.set_dialect(dialect, cx);
             e.set_default_schema(default_schema);
             if let Some(schemas) = schemas {
                 e.set_schemas(schemas, cx);
@@ -350,7 +353,11 @@ impl Workspace {
         }
         let grid = cx.new(|cx| ResultGrid::new(window, cx));
         // The tab's toolbar has the pager and the run state.
-        grid.update(cx, |g, cx| g.set_toolbar_visible(false, cx));
+        let dialect = table.read(cx).dialect;
+        grid.update(cx, |g, cx| {
+            g.set_dialect(dialect);
+            g.set_toolbar_visible(false, cx);
+        });
         let filter_bar = cx.new(|cx| TableFilterBar::new(table.clone(), window, cx));
         let row_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder(ROW_FILTER_PLACEHOLDER));
@@ -434,7 +441,7 @@ impl Workspace {
         let loading = t.loading;
         let editability = t.editability(cx);
         let context = TableContext {
-            table: qualified(&t.schema, &t.table),
+            table: t.dialect.qualified(&t.schema, &t.table),
             pk: t
                 .meta(cx)
                 .map(|m| {
@@ -579,6 +586,10 @@ impl Workspace {
             .saved
             .as_ref()
             .is_some_and(|s| s.config.kind.is_redis());
+        let snowflake = active
+            .saved
+            .as_ref()
+            .is_some_and(|s| s.config.kind.is_snowflake());
         let editor = pane.editor.clone();
         let console = pane.console.clone();
         let schema_names: Vec<String> = self
@@ -672,8 +683,9 @@ impl Workspace {
             )
             .child(vsep(cx).mx(px(6.)))
             // TxControls.tsx: the transaction mode and state (not for Redis,
-            // which has no sessions to hold one), then the connection tag.
-            .children(if redis {
+            // which has no sessions to hold one, nor Snowflake, whose
+            // statements commit on their own for now), then the connection tag.
+            .children(if redis || snowflake {
                 Vec::new()
             } else {
                 super::tx_controls::render(
@@ -752,9 +764,7 @@ impl Workspace {
         // filter and staged edits applied: TableEdits.tsx `rows`). Disabled
         // only while disconnected or when a clause is refused before it runs
         // (`clauseError`); after a server error the export still runs.
-        let clause_error = table_select(&t.schema, &t.table, &t.query())
-            .error
-            .is_some();
+        let clause_error = t.select().error.is_some();
         let export_el = csv_export::export_menu(
             "table-export",
             table_owner(&key.connection_id, &key.database, &t.schema, &t.table),

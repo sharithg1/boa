@@ -50,6 +50,15 @@ pub fn connection_string(user: &str, host: &str, port: u16, database: &str) -> S
     format!("postgresql://{auth}{host}{port}/{database}")
 }
 
+/// A saved connection's address on `database` ([`connection_string`];
+/// Snowflake: `snowflake://user@account/DB`).
+fn config_url(c: &boa_core::connections::ConnConfig, database: &str) -> String {
+    if c.kind.is_snowflake() {
+        return boa_core::snowflake::connection_url(&c.user, &c.snowflake().account, database);
+    }
+    connection_string(&c.user, &c.host, c.port, database)
+}
+
 /// JS `encodeURIComponent`.
 fn encode_uri_component(s: &str) -> String {
     let mut out = String::new();
@@ -116,14 +125,10 @@ impl TitleBar {
     fn render_database_title(&self, active: &ActiveDb, cx: &App) -> impl IntoElement {
         let p = cx.palette();
         let (quiet, body, hover, dim) = (p.quiet, p.body, p.hover, p.dim);
-        let url = active.saved.as_ref().map(|s| {
-            connection_string(
-                &s.config.user,
-                &s.config.host,
-                s.config.port,
-                &active.database,
-            )
-        });
+        let url = active
+            .saved
+            .as_ref()
+            .map(|s| config_url(&s.config, &active.database));
         let tip = format!(
             "{}\n{}{}\nSearch (⌘K)",
             active.database,
@@ -365,14 +370,7 @@ impl TitleBar {
         let url = active
             .saved
             .as_ref()
-            .map(|s| {
-                connection_string(
-                    &s.config.user,
-                    &s.config.host,
-                    s.config.port,
-                    &active.database,
-                )
-            })
+            .map(|s| config_url(&s.config, &active.database))
             .unwrap_or_default();
         let id = active.connection_id.to_string();
         let connected = active.is_connected();

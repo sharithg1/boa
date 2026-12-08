@@ -48,6 +48,7 @@ use boa_core::grid::copy_as::CopyFormat;
 use boa_core::grid::grid_edits::{Editability, Pending, RowRef};
 use boa_core::grid::table_query::ColumnSort;
 use boa_core::model::{QueryResult, Value};
+use boa_core::sql::Dialect;
 use gpui::{
     Action, App, Context, Entity, FocusHandle, Focusable, Pixels, Subscription,
     UniformListScrollHandle, Window, actions, point, px,
@@ -250,6 +251,8 @@ pub struct ResultGrid {
     notice: Option<String>,
     editability: Editability,
     table: Option<TableContext>,
+    /// The SQL dialect of the rows' connection (Copy as SQL).
+    dialect: Dialect,
     /// The owner's "Filter loaded rows" (table tabs), applied to every page.
     row_filter: String,
     /// Show the status strip (run state, staged changes, pager).
@@ -289,6 +292,7 @@ impl ResultGrid {
             notice: None,
             editability: Editability::ReadOnly { reason: "" },
             table: None,
+            dialect: Dialect::Postgres,
             row_filter: String::new(),
             toolbar: true,
             scroll: UniformListScrollHandle::new(),
@@ -406,6 +410,11 @@ impl ResultGrid {
     /// Table-tab extras (None for consoles): the Copy as INSERT / UPDATE
     /// target, the key icon and server-side sorting. Kept across
     /// [`Self::set_content`]; set it again when the ORDER BY changes.
+    /// The SQL dialect of the rows' connection (how Copy as SQL quotes).
+    pub fn set_dialect(&mut self, dialect: Dialect) {
+        self.dialect = dialect;
+    }
+
     pub fn set_table_context(&mut self, table: Option<TableContext>, cx: &mut Context<Self>) {
         if table.is_some()
             && let Some(page) = &mut self.page

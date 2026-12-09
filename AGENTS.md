@@ -1,13 +1,14 @@
 # Notes for coding agents
 
-Boa is a macOS PostgreSQL (and Redis) client in Rust on [GPUI](https://gpui.rs/) and
+Boa is a macOS PostgreSQL (and Redis, Snowflake) client in Rust on [GPUI](https://gpui.rs/) and
 [gpui-component](https://github.com/longbridge/gpui-component).
 
 ## Layout
 
 ```
-crates/boa-core/        no UI: Postgres sessions, introspection, CSV export, saved
-                        connections, history, SSH tunnels, the async Backend bridge
+crates/boa-core/        no UI: Postgres / Redis / Snowflake sessions, introspection,
+                        CSV export, saved connections, history, SSH tunnels, the
+                        async Backend bridge
 crates/boa-app/         the GPUI app: windows, views, actions / keymap, theme, menus,
                         models, Boa's side of the in-app updater (see its README.md)
 scripts/dev-fixtures.*  Postgres fixtures for development and the live tests
@@ -86,8 +87,10 @@ cargo deny --locked check licenses
 ```
 
 Without `PGHOST` the live Postgres tests skip, so always set it before merging.
-The live Redis tests skip without `BOA_REDIS_PORT` / `BOA_REDIS_AUTH_PORT`
-(see `crates/boa-core/README.md`).
+The live Redis tests skip without `BOA_REDIS_PORT` / `BOA_REDIS_AUTH_PORT`,
+the live Snowflake tests without `BOA_SNOWFLAKE_ACCOUNT` and the other
+`BOA_SNOWFLAKE_*` variables (see `crates/boa-core/README.md`; ask the user for
+an account, never commit credentials).
 While iterating, `cargo test -p boa-core` (or `-p boa-app`) is much cheaper.
 Dependencies must stay MIT / Apache-2.0 / BSD-style or unmodified MPL-2.0
 (`deny.toml`); no GPL / AGPL / LGPL.

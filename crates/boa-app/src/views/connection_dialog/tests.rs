@@ -128,6 +128,7 @@ fn seed(dir: &Path, id: &str, password: Option<&str>) -> ConnConfig {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     };
     store::upsert(
         dir,
@@ -598,4 +599,82 @@ fn the_type_picker_switches_to_redis_and_saves_it(cx: &mut TestAppContext) {
     assert_eq!(saved["port"], 1);
     assert_eq!(saved["database"], "2");
     assert_eq!(saved["sslMode"], "disable");
+}
+
+#[gpui::test]
+fn the_type_picker_switches_to_snowflake_and_saves_it(cx: &mut TestAppContext) {
+    use boa_core::connections::{DbKind, SnowflakeAuth};
+    let dir = TempDir::new("snowflake");
+    let mut vcx = init(cx, dir.path());
+    let view = open(&mut vcx, None);
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.set_kind(DbKind::Snowflake, window, cx)));
+    vcx.run_until_parked();
+    // No host, port or database to keep from PostgreSQL; key pair by default.
+    assert_eq!(value(&mut vcx, &view, Field::User), "");
+    assert_eq!(value(&mut vcx, &view, Field::Database), "");
+    vcx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.config().port, 443);
+        assert_eq!(v.config().snowflake().auth, SnowflakeAuth::KeyPair);
+        assert!(!v.valid());
+        assert_eq!(v.title(), "New Snowflake data source");
+    });
+    type_into(
+        &mut vcx,
+        &view,
+        Field::SfAccount,
+        "https://myorg-acct.snowflakecomputing.com",
+    );
+    type_into(&mut vcx, &view, Field::User, "ANN");
+    type_into(&mut vcx, &view, Field::Database, "analytics");
+    type_into(&mut vcx, &view, Field::SfWarehouse, "COMPUTE_WH");
+    vcx.update(|_, cx| assert!(!view.read(cx).valid(), "key-pair needs a key file"));
+    // A key that doesn't exist: connecting after the save fails at once,
+    // without a request (and never opens a browser).
+    type_into(
+        &mut vcx,
+        &view,
+        Field::SfKey,
+        "/nonexistent/boa-test-key.p8",
+    );
+    vcx.update(|_, cx| {
+        let v = view.read(cx);
+        assert!(v.valid());
+        assert_eq!(v.name_placeholder(), "analytics@myorg-acct");
+    });
+    // Browser SSO needs no key; back to key pair for the save.
+    vcx.update(|_, cx| view.update(cx, |v, cx| v.set_snowflake_auth(SnowflakeAuth::Browser, cx)));
+    vcx.update(|_, cx| assert!(view.read(cx).valid()));
+    vcx.update(|_, cx| view.update(cx, |v, cx| v.set_snowflake_auth(SnowflakeAuth::KeyPair, cx)));
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.submit(window, cx)));
+    wait_for(&mut vcx, "the dialog to close", |vcx| !has_dialog(vcx));
+    let json = saved_json(dir.path());
+    let saved = &json.as_array().unwrap()[0];
+    assert_eq!(saved["kind"], "snowflake");
+    assert_eq!(saved["name"], "analytics@myorg-acct");
+    assert_eq!(saved["host"], "");
+    assert_eq!(saved["port"], 443);
+    assert_eq!(saved["user"], "ANN");
+    assert_eq!(saved["database"], "analytics");
+    assert!(saved.get("ssh").is_none());
+    assert_eq!(
+        saved["snowflake"],
+        serde_json::json!({
+            "account": "https://myorg-acct.snowflakecomputing.com",
+            "warehouse": "COMPUTE_WH",
+            "auth": "key-pair",
+            "privateKeyPath": "/nonexistent/boa-test-key.p8"
+        })
+    );
+
+    // Editing it shows the Snowflake fields again.
+    let id = saved["id"].as_str().unwrap().to_owned();
+    let view = open(&mut vcx, Some(&id));
+    assert_eq!(
+        value(&mut vcx, &view, Field::SfAccount),
+        "https://myorg-acct.snowflakecomputing.com"
+    );
+    assert_eq!(value(&mut vcx, &view, Field::SfWarehouse), "COMPUTE_WH");
+    assert_eq!(value(&mut vcx, &view, Field::SfRole), "");
+    vcx.update(|_, cx| assert!(view.read(cx).config().kind.is_snowflake()));
 }

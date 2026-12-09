@@ -281,8 +281,12 @@ impl ResultGrid {
             Some(t) => CopyTarget {
                 table: Some(t.table.as_str()),
                 pk: &t.pk,
+                dialect: self.dialect,
             },
-            None => CopyTarget::default(),
+            None => CopyTarget {
+                dialect: self.dialect,
+                ..CopyTarget::default()
+            },
         }
     }
 

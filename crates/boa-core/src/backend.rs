@@ -41,6 +41,7 @@ use crate::pg::{
     QueryResult, Schema,
 };
 use crate::redis::{Redis, RedisKeys};
+use crate::snowflake::Snowflake;
 use crate::tx::TxState;
 use futures_channel::oneshot;
 use std::future::Future;
@@ -113,6 +114,7 @@ pub struct CsvExport {
 struct Inner {
     pg: Pg,
     redis: Redis,
+    snowflake: Snowflake,
     history: History,
     config_dir: PathBuf,
     links: Mutex<Vec<async_channel::Sender<LinkEvent>>>,
@@ -126,10 +128,23 @@ fn not_for_redis(what: &str) -> CmdError {
     )
 }
 
+/// What Snowflake connections can't do yet (phase 2).
+fn not_for_snowflake(what: &str) -> CmdError {
+    CmdError::code(
+        "unsupported",
+        format!("{what} is not available for Snowflake connections yet"),
+    )
+}
+
 impl Inner {
     /// Connection `id` is an open Redis connection.
     fn is_redis(&self, id: &str) -> bool {
         self.redis.is_open(id)
+    }
+
+    /// Connection `id` is an open Snowflake connection.
+    fn is_snowflake(&self, id: &str) -> bool {
+        self.snowflake.is_open(id)
     }
 
     /// Reports a failure of a call on connection `id` that means it dropped.
@@ -214,6 +229,7 @@ impl Backend {
         let inner = Arc::new(Inner {
             pg: Pg::default(),
             redis: Redis::default(),
+            snowflake: Snowflake::default(),
             history: History::default(),
             config_dir: dir.into(),
             links: Mutex::new(Vec::new()),
@@ -309,6 +325,7 @@ impl Backend {
         self.spawn(|i| async move {
             i.pg.disconnect(&id).await;
             i.redis.disconnect(&id).await;
+            i.snowflake.disconnect(&id).await;
             connections::remove(&i.config_dir, &id)?;
             i.history.clear(&i.config_dir, &id)
         })
@@ -330,6 +347,7 @@ impl Backend {
             match config.kind {
                 DbKind::Postgres => Pg::test(&config, password.as_deref()).await,
                 DbKind::Redis => Redis::test(&config, password.as_deref()).await,
+                DbKind::Snowflake => Snowflake::test(&config, password.as_deref()).await,
             }
         })
     }
@@ -346,6 +364,7 @@ impl Backend {
             match config.kind {
                 DbKind::Postgres => i.pg.connect(config, password.or(stored)).await,
                 DbKind::Redis => i.redis.connect(config, password.or(stored)).await,
+                DbKind::Snowflake => i.snowflake.connect(config, password.or(stored)).await,
             }
         })
     }
@@ -358,6 +377,8 @@ impl Backend {
         self.spawn(|i| async move {
             if i.is_redis(&id) {
                 i.redis.ping(&id).await
+            } else if i.is_snowflake(&id) {
+                i.snowflake.ping(&id).await
             } else {
                 i.pg.ping(&id).await
             }
@@ -373,6 +394,9 @@ impl Backend {
             if i.is_redis(&id) {
                 return Err(not_for_redis("Listing databases"));
             }
+            if i.is_snowflake(&id) {
+                return i.snowflake.list_databases(&id).await;
+            }
             i.pg.list_databases(&id).await
         })
     }
@@ -383,6 +407,7 @@ impl Backend {
         self.spawn(|i| async move {
             i.pg.disconnect(&id).await;
             i.redis.disconnect(&id).await;
+            i.snowflake.disconnect(&id).await;
             Ok(())
         })
     }
@@ -394,6 +419,14 @@ impl Backend {
         self.spawn(move |i| async move {
             if i.is_redis(&id) {
                 return Err(not_for_redis("Transaction modes"));
+            }
+            if i.is_snowflake(&id) {
+                // Every statement commits on its own (Auto).
+                return if manual {
+                    Err(not_for_snowflake("Manual transaction mode"))
+                } else {
+                    Ok(TxState::Idle)
+                };
             }
             let r = i.pg.set_tx_mode(&id, &database, manual).await;
             i.watch(&id, &database, &r);
@@ -410,7 +443,11 @@ impl Backend {
             if i.is_redis(&id) {
                 return Ok(Vec::new());
             }
-            let r = i.pg.list_schemas(&id, &database).await;
+            let r = if i.is_snowflake(&id) {
+                i.snowflake.list_schemas(&id, &database).await
+            } else {
+                i.pg.list_schemas(&id, &database).await
+            };
             i.watch(&id, &database, &r);
             r
         })
@@ -428,7 +465,11 @@ impl Backend {
             if i.is_redis(&id) {
                 return Ok(Vec::new());
             }
-            let r = i.pg.introspect(&id, &database, &schemas).await;
+            let r = if i.is_snowflake(&id) {
+                i.snowflake.introspect(&id, &database, &schemas).await
+            } else {
+                i.pg.introspect(&id, &database, &schemas).await
+            };
             i.watch(&id, &database, &r);
             r
         })
@@ -448,7 +489,11 @@ impl Backend {
             if i.is_redis(&id) {
                 return Err(not_for_redis("DDL"));
             }
-            let r = i.pg.table_ddl(&id, &database, &schema, &table).await;
+            let r = if i.is_snowflake(&id) {
+                i.snowflake.table_ddl(&id, &database, &schema, &table).await
+            } else {
+                i.pg.table_ddl(&id, &database, &schema, &table).await
+            };
             i.watch(&id, &database, &r);
             r
         })
@@ -478,6 +523,10 @@ impl Backend {
                 i.redis
                     .query(&id, &database, &sql, limit, offset, &handle)
                     .await
+            } else if i.is_snowflake(&id) {
+                i.snowflake
+                    .query(&id, &database, &sql, limit, offset, &handle)
+                    .await
             } else {
                 i.pg.query_with(&id, &database, &sql, limit, offset, &handle)
                     .await
@@ -496,6 +545,9 @@ impl Backend {
             if i.is_redis(&id) {
                 // Redis can't stop a running command; the console's commands are short.
                 return Ok(());
+            }
+            if i.is_snowflake(&id) {
+                return i.snowflake.cancel(&id, &database).await;
             }
             i.pg.cancel(&id, &database).await
         })
@@ -523,6 +575,9 @@ impl Backend {
         self.spawn(|i| async move {
             if i.is_redis(&id) {
                 return Err(not_for_redis("Editing data"));
+            }
+            if i.is_snowflake(&id) {
+                return Err(not_for_snowflake("Editing data"));
             }
             let r = i.pg.apply_edits(&id, &database, &statements).await;
             i.watch(&id, &database, &r);
@@ -600,9 +655,14 @@ impl Backend {
                 let send = |p| {
                     let _ = tx.try_send(p);
                 };
-                let r =
+                let r = if i.is_snowflake(&id) {
+                    i.snowflake
+                        .export_csv(&id, &database, &sql, &path, options, send, &handle)
+                        .await
+                } else {
                     i.pg.export_csv_with(&id, &database, &sql, &path, options, send, &handle)
-                        .await;
+                        .await
+                };
                 i.watch(&id, &database, &r);
                 r
             })

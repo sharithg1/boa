@@ -61,9 +61,19 @@ impl PasswordPrompt {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        // A Snowflake key-pair sign-in asks for the key's passphrase.
+        let key_pair = connections.read(cx).get(&connection_id).is_some_and(|c| {
+            c.config.kind.is_snowflake()
+                && c.config.snowflake().auth == boa_core::connections::SnowflakeAuth::KeyPair
+        });
+        let placeholder = if key_pair {
+            "Private key passphrase"
+        } else {
+            "Password"
+        };
         let input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Password")
+                .placeholder(placeholder)
                 .masked(true)
         });
         let subscriptions = vec![
@@ -180,6 +190,10 @@ impl Render for PasswordPrompt {
             .get(&self.connection_id)
             .map(|c| c.config.clone());
         let (title, target) = match &conn {
+            Some(c) if c.kind.is_snowflake() => (
+                format!("Connect to {}", c.name),
+                boa_core::snowflake::connection_url(&c.user, &c.snowflake().account, &c.database),
+            ),
             Some(c) => (
                 format!("Connect to {}", c.name),
                 format!("{}@{}:{}/{}", c.user, c.host, c.port, c.database),

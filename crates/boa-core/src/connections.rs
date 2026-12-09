@@ -26,24 +26,35 @@ pub enum DbKind {
     #[default]
     Postgres,
     Redis,
+    Snowflake,
 }
 
 impl DbKind {
-    pub const ALL: [DbKind; 2] = [DbKind::Postgres, DbKind::Redis];
+    pub const ALL: [DbKind; 3] = [DbKind::Postgres, DbKind::Redis, DbKind::Snowflake];
 
-    /// Product name (`PostgreSQL`, `Redis`).
+    /// Product name (`PostgreSQL`, `Redis`, `Snowflake`).
     pub fn label(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::Redis => "Redis",
+            Self::Snowflake => "Snowflake",
         }
     }
 
+    /// The server's port. Snowflake is reached over HTTPS (443); its
+    /// connections have no host or port to set.
     pub fn default_port(self) -> u16 {
         match self {
             Self::Postgres => 5432,
             Self::Redis => 6379,
+            Self::Snowflake => 443,
         }
+    }
+
+    /// Connections of this kind are set up with a host, a port and
+    /// optionally an SSH tunnel (not Snowflake: an account over HTTPS).
+    pub fn has_host(self) -> bool {
+        self != Self::Snowflake
     }
 
     pub fn is_postgres(&self) -> bool {
@@ -52,6 +63,10 @@ impl DbKind {
 
     pub fn is_redis(&self) -> bool {
         *self == Self::Redis
+    }
+
+    pub fn is_snowflake(&self) -> bool {
+        *self == Self::Snowflake
     }
 }
 
@@ -86,22 +101,83 @@ pub struct ConnConfig {
     /// fields survive turning it off and on again).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshTunnel>,
+    /// Snowflake connections: account, warehouse, role and sign-in method
+    /// (`host`, `port`, `ssl_mode` and `ssh` don't apply to them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snowflake: Option<SnowflakeSettings>,
 }
 
 impl ConnConfig {
     /// The database the connection opens first, as the server's database list
-    /// names it: `database`, or for Redis `db<index>` (`database` holds the index).
+    /// names it: `database`, or for Redis `db<index>` (`database` holds the
+    /// index), or for Snowflake the name as stored (`analytics` → `ANALYTICS`).
     pub fn default_database(&self) -> String {
         match self.kind {
             DbKind::Postgres => self.database.clone(),
             DbKind::Redis => crate::redis::default_db(self),
+            DbKind::Snowflake => crate::sql::Dialect::Snowflake.object_name(&self.database),
         }
     }
 
-    /// The SSH tunnel to connect through, when enabled.
+    /// The SSH tunnel to connect through, when enabled (never for Snowflake).
     pub fn tunnel(&self) -> Option<&SshTunnel> {
+        if !self.kind.has_host() {
+            return None;
+        }
         self.ssh.as_ref().filter(|t| t.enabled)
     }
+
+    /// The Snowflake settings (defaults when absent).
+    pub fn snowflake(&self) -> SnowflakeSettings {
+        self.snowflake.clone().unwrap_or_default()
+    }
+}
+
+/// How a Snowflake connection signs in. The connection's stored password is
+/// the password, or the private key's passphrase (key pair).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SnowflakeAuth {
+    /// Key-pair (JWT) with a PKCS#8 private key file.
+    #[default]
+    KeyPair,
+    /// SSO in the web browser (`externalbrowser`).
+    Browser,
+    /// User name and password (being phased out for people by Snowflake).
+    Password,
+}
+
+impl SnowflakeAuth {
+    pub const ALL: [SnowflakeAuth; 3] = [Self::KeyPair, Self::Browser, Self::Password];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::KeyPair => "Key pair",
+            Self::Browser => "Browser SSO",
+            Self::Password => "Password",
+        }
+    }
+}
+
+/// A Snowflake connection's own settings. Empty fields are not written.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SnowflakeSettings {
+    /// Account identifier (`myorg-myaccount`, or a locator such as
+    /// `xy12345.us-east-1`); a pasted URL is accepted too.
+    #[serde(default)]
+    pub account: String,
+    /// Unset: the user's default warehouse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse: Option<String>,
+    /// Unset: the user's default role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub auth: SnowflakeAuth,
+    /// PKCS#8 PEM private key for [`SnowflakeAuth::KeyPair`] (`~` expands).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key_path: Option<String>,
 }
 
 /// An SSH tunnel (DataGrip's SSH/SSL tab), run with the system `ssh` (see
@@ -329,5 +405,38 @@ mod tests {
         let back: ConnConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back.ssh, c.ssh);
         assert!(back.tunnel().is_none());
+    }
+
+    #[test]
+    fn snowflake_settings_are_written_only_for_snowflake() {
+        use super::{DbKind, SnowflakeAuth, SnowflakeSettings};
+        let pg: Stored = serde_json::from_str(
+            r#"{"id":"a","name":"A","host":"h","port":5432,"user":"u","database":"d"}"#,
+        )
+        .unwrap();
+        let json = serde_json::to_string(&pg.config).unwrap();
+        assert!(
+            !json.contains("snowflake") && !json.contains("kind"),
+            "{json}"
+        );
+
+        let mut sf: ConnConfig = pg.config.clone();
+        sf.kind = DbKind::Snowflake;
+        sf.snowflake = Some(SnowflakeSettings {
+            account: "myorg-acct".into(),
+            warehouse: Some("WH".into()),
+            role: None,
+            auth: SnowflakeAuth::KeyPair,
+            private_key_path: Some("~/k.p8".into()),
+        });
+        let json = serde_json::to_string(&sf).unwrap();
+        assert!(json.contains(r#""kind":"snowflake""#), "{json}");
+        assert!(
+            json.contains(r#""snowflake":{"account":"myorg-acct","warehouse":"WH","auth":"key-pair","privateKeyPath":"~/k.p8"}"#),
+            "{json}"
+        );
+        let back: ConnConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.kind, DbKind::Snowflake);
+        assert_eq!(back.snowflake, sf.snowflake);
     }
 }

@@ -3,13 +3,18 @@
 
 use std::ops::Range;
 
-use boa_core::sql::{Span, statements_at};
+use boa_core::sql::{Dialect, Span, statements_at_in};
 
 /// The statement at byte `pos` (then its subqueries there, outermost first),
 /// or nothing when the caret is not on one: inside it, or on its first / last
 /// line around it, but not on a blank line between statements.
 pub fn statements_on(sql: &str, pos: usize) -> Vec<Span> {
-    let items = statements_at(sql, pos);
+    statements_on_in(sql, pos, Dialect::Postgres)
+}
+
+/// [`statements_on`] in `dialect` (Snowflake: `//` comments, `\'` in strings).
+pub fn statements_on_in(sql: &str, pos: usize, dialect: Dialect) -> Vec<Span> {
+    let items = statements_at_in(sql, pos, dialect);
     let Some(r) = items.first() else {
         return Vec::new();
     };
@@ -30,18 +35,30 @@ pub fn statements_on(sql: &str, pos: usize) -> Vec<Span> {
 /// The whole statement under the caret at byte `pos` (what the editor
 /// outlines), if any.
 pub fn statement_on(sql: &str, pos: usize) -> Option<Range<usize>> {
-    statements_on(sql, pos).first().map(|s| s.from..s.to)
+    statement_on_in(sql, pos, Dialect::Postgres)
+}
+
+/// [`statement_on`] in `dialect`.
+pub fn statement_on_in(sql: &str, pos: usize, dialect: Dialect) -> Option<Range<usize>> {
+    statements_on_in(sql, pos, dialect)
+        .first()
+        .map(|s| s.from..s.to)
 }
 
 /// The SQL ⌘↵ runs with `selection` (byte offsets; empty: just a caret):
 /// the selected text when it isn't blank, else the statement under the caret
 /// (without its `;`, like the Tauri app).
 pub fn sql_to_run(sql: &str, selection: Range<usize>) -> Option<String> {
+    sql_to_run_in(sql, selection, Dialect::Postgres)
+}
+
+/// [`sql_to_run`] in `dialect`.
+pub fn sql_to_run_in(sql: &str, selection: Range<usize>, dialect: Dialect) -> Option<String> {
     let selected = sql.get(selection.clone()).unwrap_or_default();
     if !selected.trim().is_empty() {
         return Some(selected.to_owned());
     }
-    let r = statement_on(sql, selection.start)?;
+    let r = statement_on_in(sql, selection.start, dialect)?;
     Some(sql[r].to_owned())
 }
 

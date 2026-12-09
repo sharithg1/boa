@@ -5,9 +5,12 @@
 //! their place in the statement (a top-level `;`, unbalanced parentheses,
 //! an unterminated string or comment); everything else is left to the
 //! server, which reports a bad condition like any other query error.
+//!
+//! Names are quoted and bare names folded as the connection's
+//! [`Dialect`] does (the `*_in` functions; the others are Postgres's).
 
 use super::js::{is_js_space, is_word, js_trim};
-use crate::sql::{qualified, quote_ident};
+use crate::sql::Dialect;
 
 /// A table tab's clauses, as typed (without the WHERE / ORDER BY keyword;
 /// empty when unset).
@@ -345,9 +348,17 @@ pub struct TableSelect {
 /// and ORDER BY, one clause per line (so a trailing `--` comment can't
 /// swallow the next).
 pub fn table_select(schema: &str, table: &str, q: &TableQuery) -> TableSelect {
+    table_select_in(schema, table, q, Dialect::Postgres)
+}
+
+/// [`table_select`] in `dialect`.
+pub fn table_select_in(schema: &str, table: &str, q: &TableQuery, dialect: Dialect) -> TableSelect {
     let filter = normalize_clause(&q.filter, ClauseKeyword::Where);
     let order_by = normalize_clause(&q.order_by, ClauseKeyword::OrderBy);
-    let mut lines = vec![format!("select * from {}", qualified(schema, table))];
+    let mut lines = vec![format!(
+        "select * from {}",
+        dialect.qualified(schema, table)
+    )];
     if !filter.is_empty() {
         lines.push(format!("where {filter}"));
     }
@@ -390,12 +401,17 @@ fn ident_start(c: char) -> bool {
 /// The column a bare or "quoted" identifier names (bare ones fold to lower
 /// case), else `None`.
 pub fn ident_name(expr: &str) -> Option<String> {
+    ident_name_in(expr, Dialect::Postgres)
+}
+
+/// [`ident_name`] in `dialect` (Snowflake folds bare names to UPPER case).
+pub fn ident_name_in(expr: &str, dialect: Dialect) -> Option<String> {
     let e = js_trim(expr);
     let mut chars = e.chars();
     if chars.next().is_some_and(ident_start)
         && chars.all(|c| is_word(c) || c == '$' || c >= '\u{c0}')
     {
-        return Some(e.to_lowercase());
+        return Some(dialect.fold(e));
     }
     let inner = e.strip_prefix('"')?.strip_suffix('"')?;
     if inner.is_empty() {
@@ -428,7 +444,7 @@ fn strip_trailing<'a>(s: &'a str, words: &[&'static str]) -> Option<(&'a str, &'
     })
 }
 
-fn parse_item(part: &str) -> OrderItem {
+fn parse_item(part: &str, dialect: Dialect) -> OrderItem {
     // `^([\s\S]*?)(?:\s+(asc|desc))?(?:\s+nulls\s+(first|last))?$`
     let mut rest = part;
     let mut nulls = None;
@@ -460,12 +476,17 @@ fn parse_item(part: &str) -> OrderItem {
         expr: expr.to_owned(),
         dir,
         nulls,
-        column: ident_name(expr),
+        column: ident_name_in(expr, dialect),
     }
 }
 
 /// An ORDER BY clause's comma-separated items.
 pub fn parse_order_by(order_by: &str) -> Vec<OrderItem> {
+    parse_order_by_in(order_by, Dialect::Postgres)
+}
+
+/// [`parse_order_by`] in `dialect`.
+pub fn parse_order_by_in(order_by: &str, dialect: Dialect) -> Vec<OrderItem> {
     let text = normalize_clause(order_by, ClauseKeyword::OrderBy);
     if text.is_empty() {
         return Vec::new();
@@ -480,7 +501,7 @@ pub fn parse_order_by(order_by: &str) -> Vec<OrderItem> {
             .filter(|p| !p.is_empty())
             .collect()
     };
-    parts.iter().map(|p| parse_item(p)).collect()
+    parts.iter().map(|p| parse_item(p, dialect)).collect()
 }
 
 /// A sorted column's header arrow.
@@ -493,8 +514,13 @@ pub struct ColumnSort {
 
 /// Header arrows: each column the ORDER BY sorts by (first mention), in order.
 pub fn sort_state(order_by: &str) -> Vec<(String, ColumnSort)> {
+    sort_state_in(order_by, Dialect::Postgres)
+}
+
+/// [`sort_state`] in `dialect`.
+pub fn sort_state_in(order_by: &str, dialect: Dialect) -> Vec<(String, ColumnSort)> {
     let mut out: Vec<(String, ColumnSort)> = Vec::new();
-    for (i, it) in parse_order_by(order_by).into_iter().enumerate() {
+    for (i, it) in parse_order_by_in(order_by, dialect).into_iter().enumerate() {
         if let Some(col) = it.column
             && !out.iter().any(|(c, _)| *c == col)
         {
@@ -510,8 +536,8 @@ pub fn sort_state(order_by: &str) -> Vec<(String, ColumnSort)> {
     out
 }
 
-fn render(column: &str, dir: SortDir, nulls: Option<Nulls>) -> String {
-    let mut s = quote_ident(column);
+fn render(column: &str, dir: SortDir, nulls: Option<Nulls>, dialect: Dialect) -> String {
+    let mut s = dialect.quote_ident(column);
     if dir == SortDir::Desc {
         s.push_str(" desc");
     }
@@ -526,7 +552,12 @@ fn render(column: &str, dir: SortDir, nulls: Option<Nulls>) -> String {
 /// column already in the ORDER BY changes in place; another one replaces
 /// the sort, or with `add` (⇧-click) is appended to it.
 pub fn cycle_sort(order_by: &str, column: &str, add: bool) -> String {
-    let items = parse_order_by(order_by);
+    cycle_sort_in(order_by, column, add, Dialect::Postgres)
+}
+
+/// [`cycle_sort`] in `dialect`.
+pub fn cycle_sort_in(order_by: &str, column: &str, add: bool, dialect: Dialect) -> String {
+    let items = parse_order_by_in(order_by, dialect);
     let mut texts: Vec<String> = items.iter().map(|it| it.text.clone()).collect();
     match items
         .iter()
@@ -534,13 +565,13 @@ pub fn cycle_sort(order_by: &str, column: &str, add: bool) -> String {
     {
         Some(i) => {
             if items[i].dir == SortDir::Asc {
-                texts[i] = render(column, SortDir::Desc, items[i].nulls);
+                texts[i] = render(column, SortDir::Desc, items[i].nulls, dialect);
             } else {
                 texts.remove(i);
             }
         }
-        None if add => texts.push(render(column, SortDir::Asc, None)),
-        None => texts = vec![render(column, SortDir::Asc, None)],
+        None if add => texts.push(render(column, SortDir::Asc, None, dialect)),
+        None => texts = vec![render(column, SortDir::Asc, None, dialect)],
     }
     texts.join(", ")
 }
@@ -809,5 +840,27 @@ mod tests {
             "\"Created At\" desc"
         );
         assert_eq!(cycle_sort("", "order", false), "\"order\"");
+    }
+
+    // ── Snowflake ──
+
+    #[test]
+    fn snowflake_folds_bare_names_to_upper_case() {
+        let sf = Dialect::Snowflake;
+        assert_eq!(
+            table_select_in("PUBLIC", "Order Lines", &q("qty > 1", ""), sf).sql,
+            "select * from PUBLIC.\"Order Lines\"\nwhere qty > 1"
+        );
+        assert_eq!(ident_name_in("email", sf).as_deref(), Some("EMAIL"));
+        assert_eq!(ident_name_in("\"email\"", sf).as_deref(), Some("email"));
+        // Header clicks write names as Snowflake reads them back.
+        let a = cycle_sort_in("", "EMAIL", false, sf);
+        assert_eq!(a, "EMAIL");
+        assert_eq!(cycle_sort_in(&a, "EMAIL", false, sf), "EMAIL desc");
+        assert_eq!(cycle_sort_in("", "email", false, sf), "\"email\"");
+        // A typed lower-case name sorts the upper-case column.
+        let state = sort_state_in("email desc", sf);
+        assert_eq!(state[0].0, "EMAIL");
+        assert_eq!(cycle_sort_in("email desc", "EMAIL", false, sf), "");
     }
 }

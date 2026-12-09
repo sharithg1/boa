@@ -129,13 +129,27 @@ pub fn table_source(
     schema: &str,
     table: &str,
 ) -> ExportSource {
+    table_source_in(
+        connection_id,
+        database,
+        schema,
+        table,
+        crate::sql::Dialect::Postgres,
+    )
+}
+
+/// [`table_source`] in `dialect` (how the table name is quoted).
+pub fn table_source_in(
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    dialect: crate::sql::Dialect,
+) -> ExportSource {
     ExportSource {
         connection_id: connection_id.to_owned(),
         database: database.to_owned(),
-        sql: format!(
-            "select * from {}",
-            crate::sql::tokenize::qualified(schema, table)
-        ),
+        sql: format!("select * from {}", dialect.qualified(schema, table)),
         label: table.to_owned(),
         pageable: true,
         ..ExportSource::default()

@@ -294,6 +294,84 @@ fn read_only_reasons_follow_the_catalog(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn snowflake_table_tabs_are_read_only_and_quote_upper_case(cx: &mut TestAppContext) {
+    let dir = TempDir::new("sf-table");
+    init(cx, dir.path());
+    cx.executor().allow_parking();
+    let (root, mut vcx) = open_main(cx);
+    let key = vcx.update(|_, cx| {
+        let key = crate::tests::fake_connection(cx, "sf", &["ANALYTICS"]);
+        AppState::global(cx).connections.clone().update(cx, |c, _| {
+            let saved = c.saved.iter_mut().find(|s| s.config.id == "sf").unwrap();
+            saved.config.kind = boa_core::connections::DbKind::Snowflake;
+        });
+        key
+    });
+    let k = key.clone();
+    vcx.update(|_, cx| {
+        AppState::global(cx).workspaces.clone().update(cx, |w, cx| {
+            w.open_table(k, "PUBLIC", "Order Lines", false, cx)
+        })
+    });
+    draw(&mut vcx);
+    let table = active_table(&mut vcx).unwrap();
+    vcx.update(|_, cx| {
+        let t = table.read(cx);
+        assert!(t.dialect.is_snowflake());
+        assert_eq!(t.select().sql, "select * from PUBLIC.\"Order Lines\"");
+    });
+    // A header click writes the column as Snowflake reads it back.
+    vcx.update(|_, cx| {
+        table.update(cx, |t, cx| {
+            t.sort_by("QTY", false, cx);
+        })
+    });
+    vcx.update(|_, cx| assert_eq!(table.read(cx).order_by, "QTY"));
+    // Even a table with its key in the result can't be edited.
+    let mut t = fake_table(TableKind::Table, true);
+    t.name = "Order Lines".into();
+    vcx.update(|_, cx| {
+        table.update(cx, |t, cx| {
+            t.result = Some(fake_page());
+            t.error = None;
+            t.loads += 1;
+            cx.notify();
+        })
+    });
+    let key2 = key.clone();
+    vcx.update(|_, cx| {
+        AppState::global(cx).catalogs.clone().update(cx, |c, cx| {
+            c.catalogs.insert(
+                key2,
+                Catalog {
+                    schemas: Arc::new(vec![Schema {
+                        name: "PUBLIC".into(),
+                        tables: vec![t],
+                    }]),
+                    names_loaded: true,
+                    loaded: true,
+                    ..Catalog::default()
+                },
+            );
+            cx.notify();
+        })
+    });
+    draw(&mut vcx);
+    let grid = grid_of(&mut vcx, &root, &table);
+    let (editability, context) = vcx.update(|_, cx| {
+        let g = grid.read(cx);
+        (g.editability().clone(), g.table_context().cloned())
+    });
+    assert_eq!(
+        editability,
+        Editability::ReadOnly {
+            reason: crate::models::table_tab::SNOWFLAKE_READ_ONLY
+        }
+    );
+    assert_eq!(context.unwrap().table, "PUBLIC.\"Order Lines\"");
+}
+
+#[gpui::test]
 fn pending_edits_ask_before_paging_and_closing(cx: &mut TestAppContext) {
     let (_dir, root, mut vcx, table, key) = fake_table_tab(cx, "p5-guards");
     let grid = grid_of(&mut vcx, &root, &table);
@@ -663,6 +741,7 @@ fn live_database(vcx: &mut VisualTestContext) -> Option<DbKey> {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     };
     let backend = vcx.update(|_, cx| AppState::global(cx).backend.clone());
     await_task(

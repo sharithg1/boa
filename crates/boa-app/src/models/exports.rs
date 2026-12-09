@@ -527,7 +527,8 @@ pub fn export_table(key: &DbKey, schema: &str, table: &str, cx: &mut App) {
     let Some(state) = AppState::try_global(cx).cloned() else {
         return;
     };
-    let src = core::table_source(&key.connection_id, &key.database, schema, table);
+    let dialect = state.connections.read(cx).dialect(&key.connection_id);
+    let src = core::table_source_in(&key.connection_id, &key.database, schema, table, dialect);
     let owner = core::table_owner(&key.connection_id, &key.database, schema, table);
     state.exports.update(cx, |e, cx| e.export(src, owner, cx));
 }

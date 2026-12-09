@@ -131,6 +131,7 @@ mod tests {
             environment: None,
             color: None,
             ssh: None,
+            snowflake: None,
         }
     }
 

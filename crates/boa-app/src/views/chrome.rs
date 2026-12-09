@@ -84,6 +84,8 @@ pub enum BoaIcon {
     Postgres,
     /// The Redis logo (Simple Icons, CC0): Redis connections.
     Redis,
+    /// The Snowflake logo (Simple Icons, CC0): Snowflake connections.
+    Snowflake,
 }
 
 impl BoaIcon {
@@ -92,6 +94,7 @@ impl BoaIcon {
         BoaIcon::Undo2,
         BoaIcon::Postgres,
         BoaIcon::Redis,
+        BoaIcon::Snowflake,
     ];
 
     /// The SVG's asset path.
@@ -101,6 +104,7 @@ impl BoaIcon {
             BoaIcon::Undo2 => "icons/undo-2.svg",
             BoaIcon::Postgres => "icons/postgresql.svg",
             BoaIcon::Redis => "icons/redis.svg",
+            BoaIcon::Snowflake => "icons/snowflake.svg",
         }
     }
 
@@ -109,7 +113,8 @@ impl BoaIcon {
     }
 }
 
-/// A database kind's logo (the PostgreSQL elephant, the Redis cube), `size`
+/// A database kind's logo (the PostgreSQL elephant, the Redis cube, the
+/// Snowflake flake), `size`
 /// px square, in its brand colour: what identifies a connection's type, as
 /// in DataGrip's Database Explorer.
 pub fn db_logo(kind: DbKind, size: f32) -> Icon {
@@ -117,6 +122,7 @@ pub fn db_logo(kind: DbKind, size: f32) -> Icon {
         // PostgreSQL's #336791, lightened so it reads on the dark sidebar too.
         DbKind::Postgres => (BoaIcon::Postgres, 0x4f8fcf),
         DbKind::Redis => (BoaIcon::Redis, 0xdc382d),
+        DbKind::Snowflake => (BoaIcon::Snowflake, 0x29b5e8),
     };
     logo.icon().size(px(size)).text_color(gpui::rgb(rgb))
 }

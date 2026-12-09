@@ -583,6 +583,7 @@ fn live_connection(vcx: &mut VisualTestContext, id: &str, user: &str, read_only:
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     };
     let backend = vcx.update(|_, cx| AppState::global(cx).backend.clone());
     let password = if user == "boa_ro" {

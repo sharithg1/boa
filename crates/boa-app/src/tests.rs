@@ -94,6 +94,7 @@ pub(crate) fn fake_connection(cx: &mut gpui::App, id: &str, databases: &[&str]) 
                 environment: None,
                 color: None,
                 ssh: None,
+                snowflake: None,
             },
             has_password: true,
         });

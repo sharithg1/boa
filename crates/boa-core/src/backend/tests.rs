@@ -36,6 +36,7 @@ fn config(id: &str) -> ConnConfig {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     }
 }
 
@@ -198,6 +199,7 @@ fn live(dir: &std::path::Path, id: &str) -> Option<ConnConfig> {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     };
     let pw = std::env::var("PGPASSWORD").ok();
     let b = Backend::with_config_dir(dir).unwrap();

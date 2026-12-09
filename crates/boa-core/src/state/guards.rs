@@ -15,7 +15,12 @@
 //! one answers the earlier one "no" (\`ask\` in guards.ts).
 
 use super::tx::{OpenTx, TxSessions, TxState};
-use crate::sql::guard::{ConfirmOptions, Risk, destructive_risks, needs_confirm, read_only_escape};
+use crate::sql::Dialect;
+#[cfg(test)]
+use crate::sql::guard::destructive_risks;
+use crate::sql::guard::{
+    ConfirmOptions, Risk, destructive_risks_in, needs_confirm, read_only_escape, snowflake_write,
+};
 
 // ── Running a statement ───────────────────────────────────────────────────
 
@@ -45,12 +50,24 @@ pub enum RunGuard {
 /// the read-only escape first, then the destructive-statement confirmation
 /// (\`confirmRun\`).
 pub fn check_run(sql: &str, ctx: RunContext) -> RunGuard {
-    if ctx.read_only
-        && let Some(why) = read_only_escape(sql)
-    {
-        return RunGuard::Blocked(format!("Not run: {why}"));
+    check_run_in(sql, ctx, Dialect::Postgres)
+}
+
+/// [`check_run`] in `dialect`. Snowflake has no read-only session setting:
+/// on a read-only connection, statements that may write are not run
+/// (`sql::guard::snowflake_write`; the backend refuses them too).
+pub fn check_run_in(sql: &str, ctx: RunContext, dialect: Dialect) -> RunGuard {
+    if ctx.read_only {
+        let why = match dialect {
+            Dialect::Postgres => read_only_escape(sql).map(str::to_owned),
+            Dialect::Snowflake => snowflake_write(sql)
+                .map(|w| format!("the connection is read-only, and {w} may write")),
+        };
+        if let Some(why) = why {
+            return RunGuard::Blocked(format!("Not run: {why}"));
+        }
     }
-    let risks = destructive_risks(sql);
+    let risks = destructive_risks_in(sql, dialect);
     let confirm = needs_confirm(
         &risks,
         ConfirmOptions {
@@ -385,5 +402,29 @@ mod tests {
         assert_eq!(gate.request(t + 5_000), QuitDecision::Quit);
         assert_eq!(gate.request(t + 8_001), QuitDecision::Ask);
         assert_eq!(gate.request(t + 8_001 + QUIT_AGAIN_MS), QuitDecision::Quit);
+    }
+
+    #[test]
+    fn snowflake_read_only_refuses_writes_by_statement() {
+        let ro = RunContext {
+            read_only: true,
+            ..ON
+        };
+        let sf = Dialect::Snowflake;
+        assert_eq!(check_run_in("select * from t", ro, sf), RunGuard::Go);
+        let RunGuard::Blocked(why) = check_run_in("insert into t values (1)", ro, sf) else {
+            panic!("should refuse");
+        };
+        assert!(why.contains("read-only") && why.contains("INSERT"), "{why}");
+        // Writable: CREATE OR REPLACE asks first.
+        assert!(matches!(
+            check_run_in("create or replace table t (a int)", ON, sf),
+            RunGuard::Confirm(_)
+        ));
+        // Postgres is unchanged.
+        assert_eq!(
+            check_run_in("select 1", ON, Dialect::Postgres),
+            check_run("select 1", ON)
+        );
     }
 }

@@ -6,6 +6,7 @@
 //! subquery". All offsets are bytes.
 
 use super::chars::{char_at, char_before, is_space, skip_space};
+use super::dialect::Dialect;
 use super::tokenize::dollar_tag;
 
 /// A byte range of the script.
@@ -59,6 +60,11 @@ fn query_start(sql: &str, k: usize) -> bool {
 
 /// Splits `sql` into statements (empty ones, like a lone `;`, are skipped).
 pub fn split_statements(sql: &str) -> Vec<Statement> {
+    split_statements_in(sql, Dialect::Postgres)
+}
+
+/// [`split_statements`] in `dialect` (Snowflake: `//` comments, `\` escapes in '…').
+pub fn split_statements_in(sql: &str, dialect: Dialect) -> Vec<Statement> {
     struct Paren {
         at: usize,
         query: bool,
@@ -82,14 +88,17 @@ pub fn split_statements(sql: &str) -> Vec<Statement> {
     while i < n {
         let c = b[i];
         let next = at(i + 1);
-        if c == b'-' && next == b'-' {
+        if (c == b'-' && next == b'-') || (c == b'/' && next == b'/' && dialect.slash_comments()) {
             i = b[i..].iter().position(|&x| x == b'\n').map_or(n, |p| i + p);
         } else if c == b'/' && next == b'*' {
             i = sql[i + 2..].find("*/").map_or(n, |e| i + 2 + e + 2);
         } else if c == b'\'' || c == b'"' || c == b'`' {
             let mut j = i + 1;
+            let backslash = c == b'\'' && dialect.backslash_strings();
             while j < n {
-                if b[j] == c {
+                if backslash && b[j] == b'\\' {
+                    j += 2;
+                } else if b[j] == c {
                     if at(j + 1) == c {
                         j += 2;
                     } else {
@@ -165,7 +174,12 @@ pub fn split_statements(sql: &str) -> Vec<Statement> {
 /// after its `;` still counts as that statement; past the last statement, the
 /// last one runs. Empty when the script has no statement.
 pub fn statements_at(sql: &str, pos: usize) -> Vec<Span> {
-    let all = split_statements(sql);
+    statements_at_in(sql, pos, Dialect::Postgres)
+}
+
+/// [`statements_at`] in `dialect`.
+pub fn statements_at_in(sql: &str, pos: usize, dialect: Dialect) -> Vec<Span> {
+    let all = split_statements_in(sql, dialect);
     let has_newline =
         |a: usize, z: usize| a < z && sql.as_bytes()[a..z.min(sql.len())].contains(&b'\n');
     let found = all.iter().enumerate().find(|(k, s)| {
@@ -422,5 +436,20 @@ GROUP BY 1;
         };
         assert_eq!(preview(sql, all, 60), "select 'ééé', x from t");
         assert_eq!(preview(sql, all, 10), "select 'é…");
+    }
+
+    #[test]
+    fn snowflake_splits_past_slash_comments_and_escaped_quotes() {
+        let sql = "select 'a\\';b'; // c; d\nselect $$x;y$$; select 3";
+        let parts: Vec<&str> = split_statements_in(sql, Dialect::Snowflake)
+            .iter()
+            .map(|s| &sql[s.from..s.to])
+            .collect();
+        assert_eq!(parts.len(), 3, "{parts:?}");
+        assert_eq!(parts[0], "select 'a\\';b'");
+        assert!(parts[1].ends_with("select $$x;y$$"));
+        assert_eq!(parts[2], "select 3");
+        // Postgres: `\'` ends the string, so `b'` opens one to the end.
+        assert_eq!(split_statements(sql).len(), 2);
     }
 }

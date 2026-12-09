@@ -121,8 +121,9 @@ and query history are stored in the app's config directory.
 
 Building from source, the layout, the checks and the dev hooks: see
 [AGENTS.md](AGENTS.md) and the
-[run-boa skill](.agents/skills/run-boa/SKILL.md). Releases: run the Cut
-release workflow in Actions; its tag starts
+[run-boa skill](.agents/skills/run-boa/SKILL.md). Releases: add the version's
+user-facing notes to [CHANGELOG.md](CHANGELOG.md) (the app shows them after
+updating), then run the Cut release workflow in Actions; its tag starts
 [release.yml](.github/workflows/release.yml).
 
 ## Licence

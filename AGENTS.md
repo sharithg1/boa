@@ -14,6 +14,9 @@ crates/boa-app/         the GPUI app: windows, views, actions / keymap, theme, m
 scripts/dev-fixtures.*  Postgres fixtures for development and the live tests
 scripts/bundle.sh, rehearse-*.sh, latest-json.sh, check-version.sh, release.sh
                         bundling, update rehearsals and releases
+scripts/check-changelog.sh
+                        no release without its CHANGELOG.md section
+CHANGELOG.md            user-facing release notes; the app shows them after an update
 .github/workflows/      ci.yml (checks), cut-release.yml + release.yml (releases)
 .agents/skills/         agent skills (`.claude/skills` links here)
 ```
@@ -94,6 +97,20 @@ an account, never commit credentials).
 While iterating, `cargo test -p boa-core` (or `-p boa-app`) is much cheaper.
 Dependencies must stay MIT / Apache-2.0 / BSD-style or unmodified MPL-2.0
 (`deny.toml`); no GPL / AGPL / LGPL.
+
+## Release notes (CHANGELOG.md)
+
+`CHANGELOG.md` is embedded in the app: after an update, Boa shows the new
+version's section (and those of versions skipped) in a "What's new" card, and
+Help → What's New shows it again. When a PR changes something users notice,
+add a bullet under `## Unreleased` (`### New` / `### Fixed`, plain sentences,
+no CI / refactor / docs items). Before releasing, rename it to `## X.Y.Z -
+YYYY-MM-DD` in a PR: `scripts/release.sh` (so Cut release too) and the
+release workflow's version check refuse a version without a section with at
+least one bullet (`scripts/check-changelog.sh X.Y.Z`), and a `boa-core` test
+checks the current version has one. Test the card with
+`BOA_DEV_WHATS_NEW=<version>` (as after updating from it), `=open` or `=1`
+(the real launch check); debug builds never show it otherwise.
 
 ## Running the app while the user works
 

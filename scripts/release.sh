@@ -7,6 +7,10 @@
 #   scripts/release.sh 0.1.5 --dry-run    # show the diff, then undo it (no commit, no tag)
 #   scripts/release.sh 0.1.5 --allow-branch   # release from a branch other than main
 #
+# CHANGELOG.md must already have a "## X.Y.Z" section with the release's
+# user-facing changes (scripts/check-changelog.sh); the app shows it after
+# the update. Write it in a PR before releasing.
+#
 # Updates: root Cargo.toml ([workspace.package] version, inherited by
 # boa-core and boa-app; scripts/bundle.sh writes it into Info.plist) and Cargo.lock.
 set -euo pipefail
@@ -15,7 +19,7 @@ cd "$(dirname "$0")/.."
 # shellcheck source=/dev/null
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
-usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 version=""
 dry_run=0
@@ -49,6 +53,7 @@ if [[ "$(core "$version")" < "$(core "$current")" ]] ||
     { [ "$(core "$version")" = "$(core "$current")" ] && [ "$current" = "${current%%-*}" ]; }; then
     die "$version is not newer than the current $current"
 fi
+scripts/check-changelog.sh "$version" || die "no release notes for $version in CHANGELOG.md"
 [ -z "$(git status --porcelain)" ] || die "working tree is not clean"
 branch=$(git symbolic-ref --quiet --short HEAD) || die "detached HEAD"
 if [ "$branch" != main ] && [ "$allow_branch" = 0 ]; then

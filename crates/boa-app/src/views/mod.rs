@@ -51,6 +51,7 @@ pub mod table_filter_bar;
 pub mod title_bar;
 pub mod tx_controls;
 pub mod value_editor;
+pub mod whats_new;
 pub mod workspace;
 
 use boa_core::connections::{Environment, SavedConnection};

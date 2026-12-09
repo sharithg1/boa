@@ -736,6 +736,7 @@ dependencies = [
  "postgres-native-tls",
  "redis",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "snowflake-connector-rs",

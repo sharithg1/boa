@@ -27,6 +27,9 @@ redis = { version = "1.8", default-features = false, features = ["tokio-comp", "
 # Snowflake connections (snowflake.rs). MIT. Key-pair (default) and browser SSO.
 snowflake-connector-rs = { version = "1.2", features = ["external-browser-sso"] }
 
+# Release versions in CHANGELOG.md and whats-new.json (state/whats_new.rs). MIT / Apache-2.0.
+semver = "1.0.28"
+
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
 futures-executor = "0.3.34"

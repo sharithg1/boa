@@ -17,6 +17,14 @@ New shows it again).
 ### New
 
 - Adding a data source starts by picking its type (PostgreSQL, Redis or Snowflake) from a searchable list, then shows only that type's form, with Back to change it. Pasting a postgresql:// or redis:// URL on the first step picks the type and fills in the form.
+- Error messages and the Output log's statements and details can be selected and copied with ⌘C, and error messages have a Copy button.
+- Tabs slide in when they open and shrink away when they close.
+
+## 0.12.0 - 2026-12-09
+
+### New
+
+- Snowflake connections: sign in with a key pair, browser SSO or a password, browse databases, schemas and tables, and run queries and export results to CSV. Snowflake connections are read-only for now.
 
 ## 0.11.0 - 2026-12-08
 

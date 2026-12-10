@@ -12,6 +12,12 @@ New shows it again).
 - A release can't be cut without a section for its version
   (`scripts/check-changelog.sh`).
 
+## Unreleased
+
+### New
+
+- Adding a data source starts by picking its type (PostgreSQL, Redis or Snowflake) from a searchable list, then shows only that type's form, with Back to change it. Pasting a postgresql:// or redis:// URL on the first step picks the type and fills in the form.
+
 ## 0.11.0 - 2026-12-08
 
 ### New

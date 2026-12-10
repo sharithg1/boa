@@ -16,6 +16,11 @@
 //! Snowflake (not in the source): an account instead of host and port, the
 //! sign-in method (key pair, browser SSO, password), warehouse and role, the
 //! private key file; no URL, SSL or SSH tunnel (it is HTTPS to the account).
+//!
+//! A new data source takes two steps (design 1a, "Pick type first"): step 1
+//! picks the type from a searchable grid, or a pasted `postgresql://` /
+//! `redis://` URL picks it and fills the form; step 2 is the form for that
+//! type only, with Back. Editing opens on the form, with the type picker.
 
 use std::cell::Cell;
 
@@ -67,14 +72,41 @@ pub const REDIS_SSL_MODES: [(SslMode, &str); 3] = [
     (SslMode::VerifyFull, "Verify full"),
 ];
 
-/// The URL field's placeholder per kind.
-fn url_placeholder(kind: DbKind) -> &'static str {
+/// The URL field's placeholder (step 1).
+pub const URL_PLACEHOLDER: &str = "postgresql://user:password@host:5432/database";
+
+/// What the URL field on step 1 is for.
+pub const URL_NOTE: &str = "Or paste a postgresql:// or redis:// URL to skip ahead";
+
+/// Which step of a new data source the dialog shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Step 1: pick the type.
+    Type,
+    /// Step 2 (and editing): the form.
+    Form,
+}
+
+/// What the type search matches besides the label.
+fn kind_aliases(kind: DbKind) -> &'static [&'static str] {
     match kind {
-        DbKind::Postgres => "postgresql://user:password@host:5432/database",
-        DbKind::Redis => "redis://user:password@host:6379/0 (rediss:// for TLS)",
-        // No URL paste for Snowflake (the field is hidden).
-        DbKind::Snowflake => "",
+        DbKind::Postgres => &["postgresql", "postgres", "pg", "psql"],
+        DbKind::Redis => &["redis", "valkey"],
+        DbKind::Snowflake => &["snowflake", "sf"],
     }
+}
+
+/// The types `query` matches (all of them when it is blank), in picker order.
+pub fn matching_kinds(query: &str) -> Vec<DbKind> {
+    let q = query.trim().to_lowercase();
+    DbKind::ALL
+        .into_iter()
+        .filter(|&k| {
+            q.is_empty()
+                || k.label().to_lowercase().contains(&q)
+                || kind_aliases(k).iter().any(|a| a.starts_with(&q))
+        })
+        .collect()
 }
 
 /// The read-only checkbox's tooltip per kind.
@@ -179,6 +211,12 @@ pub struct ConnectionDialog {
     test: TestState,
     busy: bool,
     confirm_delete: bool,
+    step: Step,
+    /// Step 1's type search.
+    search: Entity<InputState>,
+    /// The URL field's length before its last change (a change of more
+    /// than one character is a paste, which moves on to the form).
+    url_len: usize,
     inputs: Vec<(Field, Entity<InputState>)>,
     _subscriptions: Vec<Subscription>,
 }
@@ -263,7 +301,7 @@ impl ConnectionDialog {
         let sf = cfg.snowflake();
         let value = |field: Field| -> (String, String) {
             match field {
-                Field::Url => (String::new(), url_placeholder(cfg.kind).into()),
+                Field::Url => (String::new(), URL_PLACEHOLDER.into()),
                 Field::Name => (cfg.name.clone(), name_placeholder(&cfg)),
                 Field::Host => (cfg.host.clone(), String::new()),
                 Field::Port => (
@@ -329,7 +367,22 @@ impl ConnectionDialog {
             ));
             inputs.push((field, input));
         }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sources"));
+        subscriptions.push(cx.subscribe_in(
+            &search,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.on_search(window, cx),
+                InputEvent::PressEnter { .. } => this.continue_to_form(window, cx),
+                _ => {}
+            },
+        ));
         subscriptions.push(cx.observe(&connections, |_, _, cx| cx.notify()));
+        let step = if editing.is_some() {
+            Step::Form
+        } else {
+            Step::Type
+        };
         Self {
             focus_handle: cx.focus_handle(),
             connections,
@@ -342,6 +395,9 @@ impl ConnectionDialog {
             test: TestState::Idle,
             busy: false,
             confirm_delete: false,
+            step,
+            search,
+            url_len: 0,
             inputs,
             _subscriptions: subscriptions,
         }
@@ -460,13 +516,15 @@ impl ConnectionDialog {
         let text = self.text(field, cx);
         match field {
             Field::Url => {
+                let len = text.chars().count();
+                let pasted = len.abs_diff(self.url_len) > 1;
+                self.url_len = len;
                 let Some(parsed) = parse_url(&text) else {
                     return;
                 };
-                let kind = self.cfg.kind;
                 let password = parsed.apply(&mut self.cfg);
-                if self.cfg.kind != kind {
-                    self.refresh_url_placeholder(window, cx);
+                if pasted && self.step == Step::Type {
+                    self.go_to_form(window, cx);
                 }
                 for (f, value) in [
                     (Field::Host, self.cfg.host.clone()),
@@ -562,16 +620,70 @@ impl ConnectionDialog {
         ] {
             self.set_text(f, &value, window, cx);
         }
-        self.refresh_url_placeholder(window, cx);
         self.refresh_name_placeholder(window, cx);
         self.touched(cx);
     }
 
-    fn refresh_url_placeholder(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = url_placeholder(self.cfg.kind);
-        self.input(Field::Url)
-            .clone()
-            .update(cx, |i, cx| i.set_placeholder(placeholder, window, cx));
+    /// The step shown.
+    pub fn step(&self) -> Step {
+        self.step
+    }
+
+    /// Step 1's search field.
+    pub fn search_input(&self) -> &Entity<InputState> {
+        &self.search
+    }
+
+    /// The types step 1 shows for the search typed.
+    pub fn visible_kinds(&self, cx: &App) -> Vec<DbKind> {
+        matching_kinds(&self.search.read(cx).value())
+    }
+
+    /// The search changed: keeps a shown type picked.
+    fn on_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.visible_kinds(cx);
+        if !shown.contains(&self.cfg.kind)
+            && let Some(&first) = shown.first()
+        {
+            self.set_kind(first, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Continue (step 1): on to the form for the picked type, if the search
+    /// shows it (else the first type shown; nothing when none is).
+    pub fn continue_to_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step != Step::Type {
+            return;
+        }
+        let shown = self.visible_kinds(cx);
+        if !shown.contains(&self.cfg.kind) {
+            let Some(&first) = shown.first() else {
+                return;
+            };
+            self.set_kind(first, window, cx);
+        }
+        self.go_to_form(window, cx);
+    }
+
+    /// Shows the form and focuses the name.
+    fn go_to_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.step = Step::Form;
+        let handle = self.input(Field::Name).read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Back (step 2 of a new data source): the type picker again, with what
+    /// was typed kept.
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            return;
+        }
+        self.step = Step::Type;
+        let handle = self.search.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
     }
 
     /// Sets the SSL mode (the SSL select).
@@ -709,6 +821,10 @@ impl ConnectionDialog {
 
     /// Save / Save and connect (`submit`).
     pub fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step == Step::Type {
+            self.continue_to_form(window, cx);
+            return;
+        }
         if !self.valid() || self.busy {
             return;
         }
@@ -777,6 +893,7 @@ impl ConnectionDialog {
     pub fn title(&self) -> String {
         match &self.editing {
             Some(c) => format!("Edit {}", c.config.name),
+            None if self.step == Step::Type => "New data source".into(),
             None => format!("New {} data source", self.cfg.kind.label()),
         }
     }
@@ -867,7 +984,8 @@ impl ConnectionDialog {
             .into_any_element()
     }
 
-    /// The server type picker: PostgreSQL / Redis, with their logos.
+    /// The type picker when editing: PostgreSQL / Redis / Snowflake, with
+    /// their logos.
     fn render_kinds(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = cx.palette().clone();
         let current = self.cfg.kind;
@@ -1017,6 +1135,9 @@ impl Focusable for ConnectionDialog {
 impl Render for ConnectionDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
+        if self.step == Step::Type {
+            return self.render_type_step(&p, cx).into_any_element();
+        }
         let valid = self.valid();
         // `max-h-[calc(100vh-2rem)] overflow-y-auto`: the dialog keeps 16 px
         // margins plus its own padding; the form scrolls inside.
@@ -1037,40 +1158,13 @@ impl Render for ConnectionDialog {
                 .child(b.w(px(96.)).flex_none())
         };
 
-        // DialogHeader (flex-col gap-2): the title (text-base semibold) with
-        // dialog.tsx's close button (a 16 px X at 70 %, top-4 right-4), then
-        // the description (text-sm text-muted-foreground).
-        let close = div()
-            .id("connection-dialog-close")
-            .flex_none()
-            .mr(px(-2.))
-            .rounded(px(2.))
-            .cursor_pointer()
-            .opacity(0.7)
-            .hover(|s| s.opacity(1.))
-            .tooltip(super::chrome::tooltip("Close"))
-            .on_click(|_, window, cx| window.close_dialog(cx))
-            .child(icon(IconName::X, 16., p.body));
+        // DialogHeader (flex-col gap-2): the title, then the description
+        // (text-sm text-muted-foreground).
         let header = div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(theme::text::BASE)
-                            .line_height(theme::text::BASE_LINE)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(p.body)
-                            .child(self.title()),
-                    )
-                    .child(close),
-            )
+            .child(self.render_title(&p))
             .child(
                 div()
                     .text_size(theme::text::SM)
@@ -1082,8 +1176,6 @@ impl Render for ConnectionDialog {
         let redis = self.cfg.kind == DbKind::Redis;
         let snowflake = self.cfg.kind == DbKind::Snowflake;
         let sf = self.cfg.snowflake();
-        let url = (self.editing.is_none() && !snowflake)
-            .then(|| Self::field("URL", self.text_input(Field::Url, true, &p), cx));
 
         let ssl = Self::select(
             "ssl-mode",
@@ -1206,8 +1298,7 @@ impl Render for ConnectionDialog {
             .gap(px(12.))
             .text_color(p.body)
             .child(header)
-            .child(self.render_kinds(cx))
-            .children(url)
+            .when(self.editing.is_some(), |el| el.child(self.render_kinds(cx)))
             .child(Self::field(
                 "Name",
                 self.text_input(Field::Name, false, &p),
@@ -1224,10 +1315,167 @@ impl Render for ConnectionDialog {
             .children(ssh_section)
             .children(self.render_test_result(cx))
             .child(footer)
+            .into_any_element()
     }
 }
 
 impl ConnectionDialog {
+    /// The title row: the title, "Step n of 2" (a new data source) and
+    /// dialog.tsx's close button (a 16 px X at 70 %).
+    fn render_title(&self, p: &Palette) -> gpui::Div {
+        let close = div()
+            .id("connection-dialog-close")
+            .flex_none()
+            .mr(px(-2.))
+            .rounded(px(2.))
+            .cursor_pointer()
+            .opacity(0.7)
+            .hover(|s| s.opacity(1.))
+            .tooltip(super::chrome::tooltip("Close"))
+            .on_click(|_, window, cx| window.close_dialog(cx))
+            .child(icon(IconName::X, 16., p.body));
+        let step = self.editing.is_none().then(|| {
+            div()
+                .text_size(theme::text::XS)
+                .line_height(theme::text::BASE_LINE)
+                .text_color(p.quiet)
+                .child(match self.step {
+                    Step::Type => "Step 1 of 2",
+                    Step::Form => "Step 2 of 2",
+                })
+        });
+        div()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(theme::text::BASE)
+                    .line_height(theme::text::BASE_LINE)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(p.body)
+                    .child(self.title()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .children(step)
+                    .child(close),
+            )
+    }
+
+    /// Step 1 (design 1a): the type search, the types as tiles, a URL to
+    /// paste instead, Cancel and Continue.
+    fn render_type_step(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let shown = self.visible_kinds(cx);
+        let current = self.cfg.kind;
+        let tiles = DbKind::ALL.map(|kind| {
+            let visible = shown.contains(&kind);
+            let on = visible && kind == current;
+            div()
+                .id(match kind {
+                    DbKind::Postgres => "kind-postgres",
+                    DbKind::Redis => "kind-redis",
+                    DbKind::Snowflake => "kind-snowflake",
+                })
+                .flex()
+                .flex_1()
+                .flex_basis(px(0.))
+                .min_w_0()
+                .items_center()
+                .gap(px(10.))
+                .p(px(10.))
+                .rounded(theme::radius::LG)
+                .border_1()
+                .border_color(if on { p.ring } else { p.border_strong })
+                .when(on, |d| d.bg(p.ring.opacity(0.12)))
+                .when(!on, |d| d.cursor_pointer().hover(|s| s.bg(p.hover)))
+                // Filtered out: keeps its place so the others don't move.
+                .when(!visible, |d| d.invisible())
+                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
+                    this.set_kind(kind, window, cx);
+                    if e.click_count() >= 2 {
+                        this.continue_to_form(window, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(26.))
+                        .rounded(theme::radius::MD)
+                        .bg(p.muted)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(super::chrome::db_logo(kind, 16.)),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(theme::text::SM)
+                        .text_color(if on { p.body } else { p.soft })
+                        .child(kind.label()),
+                )
+        });
+        let none = shown.is_empty().then(|| {
+            div()
+                .text_size(theme::text::SM)
+                .text_color(p.quiet)
+                .child("No source matches the search.")
+        });
+        let url = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pt(px(12.))
+            .border_t_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .text_size(theme::text::XS)
+                    .text_color(p.quiet)
+                    .child(URL_NOTE),
+            )
+            .child(self.text_input(Field::Url, true, p));
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .child(
+                md_button(Button::new("cancel").ghost(), "Cancel")
+                    .text_color(p.body)
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            )
+            .child(
+                md_button(Button::new("continue").primary(), "Continue")
+                    .disabled(shown.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.continue_to_form(window, cx))),
+            );
+        div()
+            .id("connection-dialog")
+            .track_focus(&self.focus_handle)
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .text_color(p.body)
+            .child(self.render_title(p))
+            .child(
+                Input::new(&self.search)
+                    .w_full()
+                    .large()
+                    .bg(p.input.opacity(0.3)),
+            )
+            .child(div().flex().gap(px(8.)).children(tiles))
+            .children(none)
+            .child(url)
+            .child(footer)
+    }
+
     /// Snowflake's account, sign-in, database, warehouse and role.
     fn render_snowflake(
         &self,
@@ -1415,6 +1663,14 @@ impl ConnectionDialog {
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .when(self.editing.is_none(), |el| {
+                        el.child(
+                            md_button(Button::new("back").ghost(), "Back")
+                                .icon(Icon::new(IconName::ChevronLeft))
+                                .text_color(p.body)
+                                .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
+                        )
+                    })
                     .child(
                         md_button(Button::new("test-connection").outline(), "Test connection")
                             .border_color(p.border)
@@ -1512,10 +1768,23 @@ pub fn open(edit: Option<String>, window: &mut Window, cx: &mut App) {
 
 /// Opens the dialog for a new data source of `kind` (the explorer's "Add
 /// PostgreSQL" / "Add Redis").
+/// The type is picked already, so it opens on the form.
 pub fn open_new(kind: DbKind, window: &mut Window, cx: &mut App) {
-    if let Some(view) = open_view(None, window, cx) {
-        view.update(cx, |v, cx| v.set_kind(kind, window, cx));
-    }
+    open_new_view(kind, window, cx);
+}
+
+/// [`open_new`], returning the dialog's view (tests).
+pub fn open_new_view(
+    kind: DbKind,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<ConnectionDialog>> {
+    let view = open_view(None, window, cx)?;
+    view.update(cx, |v, cx| {
+        v.set_kind(kind, window, cx);
+        v.go_to_form(window, cx);
+    });
+    Some(view)
 }
 
 /// [`open`], returning the dialog's view (tests, dev hooks).
@@ -1534,17 +1803,25 @@ pub fn open_view(
             cx,
         )
     });
-    let name = view.read(cx).input(Field::Name).clone();
     let first = Cell::new(true);
     let content = view.clone();
     window.open_dialog(cx, move |dialog, window, cx| {
         if first.replace(false) {
-            let handle = name.read(cx).focus_handle(cx);
+            // The type search on step 1, else the name.
+            let v = content.read(cx);
+            let handle = match v.step {
+                Step::Type => v.search.read(cx).focus_handle(cx),
+                Step::Form => v.input(Field::Name).read(cx).focus_handle(cx),
+            };
             window.focus(&handle, cx);
         }
         dialog_surface(dialog, cx)
             .w(px(DIALOG_WIDTH))
             .close_button(false)
+            // Enter in a field reaches the dialog's Confirm after the field's
+            // PressEnter (Continue on step 1, Save on the form): keep it
+            // open; `submit` closes it once saved.
+            .on_ok(|_, _, _| false)
             .child(content.clone())
     });
     Some(view)

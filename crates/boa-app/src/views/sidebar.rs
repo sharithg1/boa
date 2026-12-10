@@ -147,23 +147,6 @@ pub fn connection_infos(cx: &App) -> Vec<ConnInfo> {
         .collect()
 }
 
-/// Where "New query" goes: the selected database, else the first connected
-/// one (Sidebar.tsx `newQueryTarget`).
-pub fn new_query_target(cx: &App) -> Option<DbKey> {
-    let state = AppState::try_global(cx)?;
-    let connections = state.connections.read(cx);
-    if let Some(active) = state.workspaces.read(cx).active.clone()
-        && connections.is_connected(&active.connection_id)
-    {
-        return Some(active);
-    }
-    connection_infos(cx).into_iter().find_map(|c| {
-        c.databases()
-            .first()
-            .map(|db| DbKey::new(c.id.clone(), db.clone()))
-    })
-}
-
 /// Copies `text` and says so (Sidebar.tsx `copy`).
 pub fn copy_text(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -1202,9 +1185,14 @@ pub fn open_redis_key(key: &DbKey, name: &str, ty: &str, cx: &mut App) {
     }
 }
 
-/// A new console on [`new_query_target`] (the toolbar button, the + menu).
+/// A new console on [`crate::models::workspaces::Workspaces::new_query_target`]
+/// (the toolbar button, the + menu).
 pub fn new_console(cx: &mut App) {
-    if let (Some(key), Some(state)) = (new_query_target(cx), AppState::try_global(cx).cloned()) {
+    let Some(state) = AppState::try_global(cx).cloned() else {
+        return;
+    };
+    let target = state.workspaces.read(cx).new_query_target(cx);
+    if let Some(key) = target {
         state
             .workspaces
             .update(cx, |w, cx| w.new_query_tab(key, cx));

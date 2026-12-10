@@ -9,6 +9,7 @@ use gpui::{Entity, TestAppContext};
 
 use super::*;
 use crate::models::console::ConsoleEvent;
+use crate::models::transactions::TxState;
 use crate::tests::{FAKE_CONNECTION, TempDir, fake_connection, init};
 
 fn setup(cx: &mut TestAppContext) -> (TempDir, Entity<Workspaces>, DbKey) {
@@ -580,6 +581,18 @@ fn editing_a_connections_database_moves_the_selection_off_one_it_no_longer_shows
     // An edit that keeps the database (a rename, a colour) moves nothing.
     save("postgres", cx);
     assert_eq!(active(cx), Some(old.clone()));
+    // An open transaction keeps its database selected (the reconnect asks first).
+    let tx = |state, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let t = AppState::global(cx).transactions.clone();
+            t.update(cx, |t, cx| t.note_outcome(&old, Some(state), cx));
+        })
+    };
+    tx(TxState::Active, cx);
+    save("app", cx);
+    assert_eq!(active(cx), Some(old.clone()));
+    tx(TxState::Idle, cx);
+    save("postgres", cx);
     save("app", cx);
     assert_eq!(active(cx), Some(DbKey::new("edited", "app")));
     let state = cx.update(|cx| AppState::global(cx).connections.read(cx).state_of("edited"));

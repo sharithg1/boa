@@ -503,6 +503,13 @@ impl Workspaces {
         let Some(active) = self.active.clone().filter(|a| a.connection_id == id) else {
             return;
         };
+        // An open transaction keeps its database selected: the save asks
+        // before reconnecting, and declining leaves that session live.
+        if AppState::try_global(cx)
+            .is_some_and(|s| s.transactions.read(cx).open_sessions().contains(&active))
+        {
+            return;
+        }
         // No connect from a save: the save reconnects an open connection,
         // whose catalogs then reload.
         let key = shown_or_own_database(active.clone(), cx);

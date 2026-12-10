@@ -16,6 +16,7 @@ New shows it again).
 
 ### Fixed
 
+- A new console (⌥N, New query) opens on the connection's database, not on the server's first one (often postgres), when no database is selected yet.
 - A console no longer stays on a database its connection doesn't show: after you change a connection's database, or at launch, Boa selects the database set on the connection.
 - The console's schema menu lists the connection's databases, so you can switch database from it.
 - A connection that failed or is reconnecting (for example after switching VPNs) can be disconnected from the sidebar and the connection menu.

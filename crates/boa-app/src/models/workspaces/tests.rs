@@ -236,6 +236,32 @@ fn new_query_goes_to_the_selected_else_the_first_connected_database(cx: &mut Tes
 }
 
 #[gpui::test]
+fn new_query_prefers_the_connections_own_database_over_the_servers_first(cx: &mut TestAppContext) {
+    let dir = TempDir::new("workspaces-own");
+    cx.executor().allow_parking();
+    init(cx, dir.path());
+    let ws = cx.update(|cx| {
+        let key = fake_connection(cx, "own", &["videaHealth", "postgres"]);
+        // The server lists `postgres` first; the connection names `videaHealth`.
+        let conns = AppState::global(cx).connections.clone();
+        conns.update(cx, |c, _| {
+            c.state.insert(
+                key.connection_id.clone(),
+                ConnState::Connected {
+                    server_version: "17.0".into(),
+                    databases: vec!["postgres".into(), "videaHealth".into()],
+                },
+            );
+        });
+        AppState::global(cx).workspaces.clone()
+    });
+    assert_eq!(
+        ws.read_with(cx, |w, cx| w.new_query_target(cx)),
+        Some(DbKey::new("own", "videaHealth"))
+    );
+}
+
+#[gpui::test]
 fn the_output_log_keeps_two_hundred_lines_newest_first(cx: &mut TestAppContext) {
     let (_dir, ws, _key) = setup(cx);
     let events: Rc<RefCell<Vec<bool>>> = Rc::default();

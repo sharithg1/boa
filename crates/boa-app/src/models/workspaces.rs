@@ -585,8 +585,8 @@ impl Workspaces {
     }
 
     /// Where "New query" (⌥N) goes: the selected database if its connection
-    /// is connected, else the first connected connection's first database
-    /// (Sidebar.tsx `newQueryTarget`).
+    /// is connected, else the first connected connection's own database (its
+    /// first when the server lacks it) (Sidebar.tsx `newQueryTarget`).
     pub fn new_query_target(&self, cx: &App) -> Option<DbKey> {
         let state = AppState::try_global(cx)?;
         let conns = state.connections.read(cx);
@@ -597,13 +597,16 @@ impl Workspaces {
         }
         conns.saved.iter().find_map(|c| {
             let id = &c.config.id;
-            match conns.state_of(id) {
-                ConnState::Connected { databases, .. } => databases.first().map(|d| DbKey {
-                    connection_id: id.clone(),
-                    database: d.clone(),
-                }),
-                _ => None,
-            }
+            let ConnState::Connected { databases, .. } = conns.state_of(id) else {
+                return None;
+            };
+            // Server order puts `postgres` first: prefer the connection's own.
+            let own = c.config.default_database();
+            let database = databases
+                .iter()
+                .find(|d| **d == own)
+                .or(databases.first())?;
+            Some(DbKey::new(id.clone(), database.clone()))
         })
     }
 

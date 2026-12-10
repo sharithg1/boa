@@ -14,12 +14,24 @@ New shows it again).
 
 ## Unreleased
 
+### New
+
+- Adding a data source starts by picking its type (PostgreSQL, Redis or Snowflake) from a searchable list, then shows only that type's form, with Back to change it. Pasting a postgresql:// or redis:// URL on the first step picks the type and fills in the form.
+- Error messages and the Output log's statements and details can be selected and copied with ⌘C, and error messages have a Copy button.
+- Tabs slide in when they open and shrink away when they close.
+
 ### Fixed
 
 - A new console (⌥N, New query) opens on the connection's database, not on the server's first one (often postgres), when no database is selected yet.
 - A console no longer stays on a database its connection doesn't show: after you change a connection's database, or at launch, Boa selects the database set on the connection.
 - The console's schema menu lists the connection's databases, so you can switch database from it.
 - A connection that failed or is reconnecting (for example after switching VPNs) can be disconnected from the sidebar and the connection menu.
+
+## 0.12.0 - 2026-12-09
+
+### New
+
+- Snowflake connections: sign in with a key pair, browser SSO or a password, browse databases, schemas and tables, and run queries and export results to CSV. Snowflake connections are read-only for now.
 
 ## 0.11.0 - 2026-12-08
 

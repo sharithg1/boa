@@ -610,3 +610,30 @@ fn editing_a_connections_database_moves_the_selection_off_one_it_no_longer_shows
     save("analytics", cx);
     assert_eq!(active(cx), Some(old));
 }
+
+#[gpui::test]
+fn new_and_closed_tabs_are_noted_for_the_title_bar(cx: &mut TestAppContext) {
+    let (_dir, ws, key) = setup(cx);
+    for _ in 0..3 {
+        ws.update(cx, |w, cx| w.new_query_tab(key.clone(), cx));
+    }
+    let third = tab_id(&ws, &key, "console_3", cx);
+    assert_eq!(
+        ws.read_with(cx, |w, _| w.opened.as_ref().map(|(id, _)| id.clone())),
+        Some(third.clone())
+    );
+
+    // The active tab and a background one close: each is noted with where it
+    // was, for the title bar to shrink it away there.
+    let first = tab_id(&ws, &key, "console_1", cx);
+    ws.update(cx, |w, cx| w.close_tab(key.clone(), third.clone(), cx));
+    ws.update(cx, |w, cx| w.close_tab(key.clone(), first.clone(), cx));
+    let closed: Vec<(TabId, usize, bool)> = ws.read_with(cx, |w, _| {
+        w.closed
+            .iter()
+            .map(|c| (c.id.clone(), c.index, c.was_active))
+            .collect()
+    });
+    assert_eq!(closed, [(third, 2, true), (first, 0, false)]);
+    assert_eq!(titles(&ws, &key, cx), ["console_2"]);
+}

@@ -419,3 +419,46 @@ fn the_right_panels_history_tab_searches_and_escape_clears(cx: &mut TestAppConte
         "select 'fresh' from z"
     );
 }
+
+#[gpui::test]
+fn the_selected_entrys_error_selects_and_cmd_c_copies_it(cx: &mut TestAppContext) {
+    let entries = [stored(
+        0,
+        "select * from nope",
+        Some("relation nope does not exist"),
+    )];
+    let (_dir, root, mut vcx, _view) = open(cx, "qh-error-select", &entries);
+    vcx.update(|window, _| window.refresh());
+    vcx.run_until_parked();
+    let bounds = vcx
+        .debug_bounds("history-error")
+        .expect("the error is drawn");
+    // A double click on its first word selects it (the dialog stays open);
+    // ⌘C copies that rather than the statement.
+    let at = gpui::point(bounds.origin.x + gpui::px(16.), bounds.center().y);
+    for click_count in [1, 2] {
+        vcx.simulate_event(gpui::MouseDownEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        vcx.simulate_event(gpui::MouseUpEvent {
+            button: gpui::MouseButton::Left,
+            position: at,
+            modifiers: gpui::Modifiers::none(),
+            click_count,
+        });
+    }
+    vcx.run_until_parked();
+    assert!(
+        overlay(&root, &mut vcx).is_some(),
+        "a press in the error keeps it open"
+    );
+    vcx.simulate_keystrokes("cmd-c");
+    assert_eq!(
+        vcx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("relation")
+    );
+}

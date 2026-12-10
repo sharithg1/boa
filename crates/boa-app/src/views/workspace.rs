@@ -33,6 +33,7 @@ use super::chrome::{BoaIcon, IconName, icon, kbd, tooltip, vsep};
 use super::csv_export::{self, MenuSource};
 use super::pager::{PagerState, pager};
 use super::run_progress::{run_failed, run_status};
+use super::selectable::{focus_on_press, selectable};
 use super::table_edits;
 use super::table_filter_bar::TableFilterBar;
 use super::{ActiveDb, connection_tag};
@@ -90,6 +91,8 @@ pub struct Workspace {
     active: Option<TabId>,
     ticker: Option<Task<()>>,
     focus_handle: FocusHandle,
+    /// Taken by a press in an error's selectable text (so ⌘C copies it).
+    text_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -127,6 +130,7 @@ impl Workspace {
             active: None,
             ticker: None,
             focus_handle: cx.focus_handle(),
+            text_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
@@ -731,6 +735,7 @@ impl Workspace {
             .when_some(failed.filter(|_| running.is_none()), |d, failed| {
                 d.child(run_failed(
                     &failed,
+                    &self.text_focus,
                     move |_, _, cx| dismiss.update(cx, |c, cx| c.dismiss_failure(cx)),
                     cx,
                 ))
@@ -917,11 +922,11 @@ impl Workspace {
                 }),
             );
         let body = if !connected {
-            not_connected(active, cx)
+            not_connected(active, cx).into_any_element()
         } else if let Some(error) = t.error.clone() {
             // A bad condition: the server's error in place of the rows (the
-            // filter bar keeps what was typed).
-            div()
+            // filter bar keeps what was typed); selectable (⌘C).
+            focus_on_press(div().id("table-error"), &self.text_focus)
                 .flex()
                 .flex_1()
                 .items_center()
@@ -930,7 +935,8 @@ impl Workspace {
                 .text_center()
                 .text_size(theme::text::SM)
                 .text_color(p.status_err_text)
-                .child(error)
+                .child(selectable("table-error-text", error, p.selection))
+                .into_any_element()
         } else if t.result.is_none() {
             div()
                 .flex()
@@ -938,8 +944,13 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .child(Spinner::new().small().color(p.quiet))
+                .into_any_element()
         } else {
-            div().flex_1().min_h_0().child(pane.grid.clone())
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(pane.grid.clone())
+                .into_any_element()
         };
         div()
             .flex()

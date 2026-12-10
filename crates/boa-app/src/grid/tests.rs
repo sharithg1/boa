@@ -1312,3 +1312,43 @@ fn page_down_and_up_move_by_a_screen_of_rows(cx: &mut TestAppContext) {
     h.keys("pageup");
     assert_eq!(active(&mut h), Some(Cell::new(0, 1)));
 }
+
+#[gpui::test]
+fn the_errors_text_selects_and_cmd_c_copies_it(cx: &mut TestAppContext) {
+    let mut h = Harness::open(cx, 3, read_only());
+    h.grid.update(&mut h.cx, |g, cx| {
+        g.set_run_error(
+            Some(RunError::plain("relation missing_table does not exist")),
+            cx,
+        )
+    });
+    h.cx.run_until_parked();
+    h.cx.update(|window, _| window.refresh());
+    h.cx.run_until_parked();
+    let bounds =
+        h.cx.debug_bounds("grid-error-message")
+            .expect("the error is drawn");
+    // A double click on its first word selects it; ⌘C copies that, not cells.
+    let at = point(bounds.origin.x + px(8.), bounds.center().y);
+    for click_count in [1, 2] {
+        h.cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        h.cx.simulate_event(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+    h.cx.run_until_parked();
+    h.keys("cmd-c");
+    assert_eq!(
+        h.cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("relation")
+    );
+}

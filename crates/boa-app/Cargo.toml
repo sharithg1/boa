@@ -23,6 +23,7 @@ futures = "0.3"
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+gpui-base.workspace = true
 gpui-component-assets.workspace = true
 # kit (github.com/sharithg1/kit, MIT): the GPUI pieces shared with Civet, pinned
 # by release tag; bump this line and the dev-dependency below together (AGENTS.md).

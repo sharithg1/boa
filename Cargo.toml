@@ -18,13 +18,16 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 # is zed@f126950), the same exact pin gpui-component 0.11.0 is built against.
 # kit (github.com/sharithg1/kit) pins the same versions and its API uses
 # their types, so bump kit first, then these.
-# Bump gpui, gpui_platform and gpui-component together, and only on purpose:
-# every snapshot may change GPUI's API. See docs/phase0/widgets.md.
+# Bump gpui, gpui_platform, gpui-component and gpui-base together, and only
+# on purpose: every snapshot may change GPUI's API. See docs/phase0/widgets.md.
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 # runtime_shaders: compile the Metal shaders at run time, so building needs only
 # the Command Line Tools (no full Xcode / `metal` compiler).
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false, features = ["font-kit", "runtime_shaders"] }
 gpui-component = { version = "=0.11.0", default-features = false }
+# gpui-component's base layer (its SelectableText isn't re-exported); always
+# the version gpui-component pins.
+gpui-base = { version = "=0.11.0", default-features = false }
 gpui-component-assets = { package = "gpui-kit-assets", version = "=0.11.0" }
 
 [workspace.lints.rust]

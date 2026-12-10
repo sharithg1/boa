@@ -24,6 +24,7 @@ use super::selection::Cell;
 use super::*;
 use crate::theme::{self, ActivePalette as _, Palette};
 use crate::views::chrome::{self, IconName};
+use crate::views::selectable::{focus_on_press, selectable};
 
 /// A header's sort arrow and its position in a multi-column sort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -706,26 +707,32 @@ impl ResultGrid {
             .into_any_element()
     }
 
-    fn render_error(error: &RunError, p: &Palette) -> AnyElement {
-        div()
+    /// The error in place of the rows; its text selectable (⌘C).
+    fn render_error(error: &RunError, focus: &FocusHandle, p: &Palette) -> AnyElement {
+        let sel = p.selection;
+        focus_on_press(div().id("grid-error"), focus)
             .size_full()
+            .overflow_y_scroll()
             .p(px(16.))
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(
-                div()
-                    .text_color(p.status_err_text)
-                    .child(SharedString::from(error.message.clone())),
-            )
+            .child(div().text_color(p.status_err_text).child(selectable(
+                "grid-error-message",
+                error.message.clone(),
+                sel,
+            )))
             .when_some(error.detail.clone(), |d, detail| {
                 d.children(
                     detail
                         .lines()
-                        .map(|l| {
-                            div()
-                                .text_color(p.soft)
-                                .child(SharedString::from(l.to_owned()))
+                        .enumerate()
+                        .map(|(i, l)| {
+                            div().text_color(p.soft).child(selectable(
+                                ("grid-error-detail", i),
+                                l.to_owned(),
+                                sel,
+                            ))
                         })
                         .collect::<Vec<_>>(),
                 )
@@ -735,8 +742,16 @@ impl ResultGrid {
                     div()
                         .mt(px(8.))
                         .whitespace_nowrap()
-                        .child(div().text_color(p.quiet).child(line))
-                        .child(div().text_color(p.status_err_text).child(caret)),
+                        .child(div().text_color(p.quiet).child(selectable(
+                            "grid-error-line",
+                            line,
+                            sel,
+                        )))
+                        .child(div().text_color(p.status_err_text).child(selectable(
+                            "grid-error-caret",
+                            caret,
+                            sel,
+                        ))),
                 )
             })
             .into_any_element()
@@ -833,7 +848,7 @@ impl Render for ResultGrid {
         }
         let p = cx.palette().clone();
         let body = if let Some(error) = &self.error {
-            Self::render_error(error, &p)
+            Self::render_error(error, &self.error_focus, &p)
         } else if self.page.is_some() {
             self.render_grid(&p, cx)
         } else if self.running {

@@ -40,6 +40,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use kit::toasts::NewToast;
 
 use super::chrome::{BoaIcon, IconName, icon, tooltip};
+use super::selectable::selectable;
 use crate::actions::{
     ClearPanelSearch, Confirm, CopyHistoryEntry, DeleteHistoryEntry, Dismiss, OpenHistoryInConsole,
     SelectNext, SelectPageDown, SelectPageUp, SelectPrevious,
@@ -123,6 +124,16 @@ pub fn meta_line(e: &Entry, connection: Option<&str>, now: f64) -> String {
 
 /// SqlHighlight.tsx `SqlText`: `sql` highlighted, plus a faint `suffix`.
 pub fn sql_text(sql: &str, suffix: &str, p: &Palette) -> StyledText {
+    let (text, runs) = sql_runs(sql, suffix, p);
+    StyledText::new(text).with_highlights(runs)
+}
+
+/// [`sql_text`]'s text and colour runs (for selectable text).
+pub fn sql_runs(
+    sql: &str,
+    suffix: &str,
+    p: &Palette,
+) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
     let tokens = tokenize(sql, None);
     let mut runs = style_runs(&tokens, &(0..sql.len()), p);
     let mut text = sql.to_owned();
@@ -137,7 +148,7 @@ pub fn sql_text(sql: &str, suffix: &str, p: &Palette) -> StyledText {
             },
         ));
     }
-    StyledText::new(text).with_highlights(runs)
+    (text, runs)
 }
 
 /// The name of a connection (its id when it is gone).
@@ -540,13 +551,18 @@ impl QueryHistoryView {
         }
     }
 
-    /// ⌘C: copies the selected statement, or the field's selected text.
-    fn copy(&mut self, cx: &mut Context<Self>) {
+    /// ⌘C: copies the field's selected text, else the text selected with
+    /// the mouse (in the error), else the selected statement.
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = {
             let input = self.input.read(cx);
             let r = input.selected_range();
             (!r.is_empty()).then(|| input.selected_text().to_string())
-        };
+        }
+        .or_else(|| {
+            let text = gpui_base::TextSelection::selected_text(window, cx);
+            (!text.trim().is_empty()).then(|| text.trim().to_owned())
+        });
         match selected {
             Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             None => {
@@ -943,6 +959,7 @@ impl QueryHistoryView {
                         })),
                     ),
             );
+        let sel = p.selection;
         let error = r.entry.error.clone().map(|error| {
             div()
                 .id("history-error")
@@ -958,12 +975,12 @@ impl QueryHistoryView {
                 .text_size(theme::text::XS)
                 .line_height(px(20.))
                 .text_color(p.status_err_text)
-                .child(error)
+                .child(selectable("history-error-message", error, sel))
                 .when_some(r.entry.detail.clone(), |d, detail| {
                     d.child(
                         div()
                             .text_color(p.status_err_text.opacity(0.8))
-                            .child(detail),
+                            .child(selectable("history-error-detail", detail, sel)),
                     )
                 })
         });
@@ -1143,7 +1160,7 @@ impl Render for QueryHistoryView {
             .on_action(cx.listener(|this, _: &OpenHistoryInConsole, _, cx| {
                 Self::open_in_console(this.current().cloned(), cx);
             }))
-            .on_action(cx.listener(|this, _: &CopyHistoryEntry, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &CopyHistoryEntry, window, cx| this.copy(window, cx)))
             .on_action(cx.listener(|this, _: &DeleteHistoryEntry, _, cx| {
                 let item = this.current().cloned();
                 this.remove(item, cx);

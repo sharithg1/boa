@@ -18,6 +18,7 @@ use boa_core::grid::copy_as::{
 use boa_core::grid::grid_edits::{Pending, RowMark, RowRef};
 use boa_core::grid::values::{ValueKind, value_kind};
 use boa_core::model::{QueryResult, ResultColumn, Value};
+use boa_core::sql::Dialect;
 
 use super::columns::ColumnLayout;
 use super::selection::{Cell, Region, Selection};
@@ -54,6 +55,8 @@ pub struct CopyTarget<'a> {
     pub table: Option<&'a str>,
     /// Primary-key column names.
     pub pk: &'a [String],
+    /// How Copy as SQL quotes names and strings.
+    pub dialect: Dialect,
 }
 
 /// One page of a result as the grid shows it.
@@ -468,6 +471,7 @@ impl Page {
                 columns: &key_columns,
                 rows: &[],
             }),
+            dialect: target.dialect,
             ..CopySelection::new(&columns, &[])
         };
         unavailable(format, &selection)
@@ -528,6 +532,7 @@ impl Page {
                 rows: &key_rows,
             }),
             is_default: has_new_rows.then_some(&is_default as &dyn Fn(usize, usize) -> bool),
+            dialect: target.dialect,
             ..CopySelection::new(&columns, &rows)
         };
         let text = match format {
@@ -686,6 +691,7 @@ mod tests {
         let table = CopyTarget {
             table: Some("public.people"),
             pk: &pk,
+            dialect: Dialect::Postgres,
         };
         assert_eq!(p.copy_unavailable(CopyFormat::SqlUpdate, table), None);
         let update = p.copy(Some(CopyFormat::SqlUpdate), table).unwrap().unwrap();

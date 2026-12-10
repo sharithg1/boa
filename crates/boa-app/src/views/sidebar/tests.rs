@@ -97,6 +97,7 @@ fn config(id: &str, pg: &Pg) -> ConnConfig {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     }
 }
 

@@ -78,6 +78,7 @@ async fn run(this: WeakEntity<Workspace>, cx: &mut AsyncWindowContext) -> Result
             .and_then(|e| serde_json::from_value(serde_json::Value::String(e)).ok()),
         color: None,
         ssh: None,
+        snowflake: None,
     };
     let backend = state.backend.clone();
     backend

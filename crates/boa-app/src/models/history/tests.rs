@@ -484,6 +484,7 @@ fn pg_config(id: &str) -> Option<ConnConfig> {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     })
 }
 

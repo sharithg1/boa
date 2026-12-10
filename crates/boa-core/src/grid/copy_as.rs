@@ -16,12 +16,11 @@
 //! ```
 
 use super::csv::{CsvDelimiter, CsvOptions, to_csv};
-use super::grid_edits::sql_literal;
 use super::js::{js_trim, json_string};
 use super::types::GridError;
 use super::values::{JsonNode, ValueKind, parse_json, value_kind};
 use crate::model::Value;
-use crate::sql::quote_ident;
+use crate::sql::Dialect;
 use std::fmt;
 
 /// A "Copy as" format.
@@ -119,6 +118,8 @@ pub struct CopySelection<'a> {
     /// Cells still showing `<default>` (new rows), by (row, column) in the
     /// selection: DEFAULT in SQL, else NULL.
     pub is_default: Option<&'a dyn Fn(usize, usize) -> bool>,
+    /// How SQL formats quote names and strings.
+    pub dialect: Dialect,
 }
 
 impl fmt::Debug for CopySelection<'_> {
@@ -129,6 +130,7 @@ impl fmt::Debug for CopySelection<'_> {
             .field("table", &self.table)
             .field("key", &self.key)
             .field("is_default", &self.is_default.is_some())
+            .field("dialect", &self.dialect)
             .finish()
     }
 }
@@ -142,6 +144,7 @@ impl<'a> CopySelection<'a> {
             table: None,
             key: None,
             is_default: None,
+            dialect: Dialect::Postgres,
         }
     }
 
@@ -201,7 +204,7 @@ pub fn copy_as(format: CopyFormat, s: &CopySelection<'_>) -> Result<String, Grid
             let items: Vec<String> = s
                 .rows
                 .iter()
-                .map(|r| sql_value(r.first().cloned().flatten().as_deref(), kind))
+                .map(|r| sql_value_in(r.first().cloned().flatten().as_deref(), kind, s.dialect))
                 .collect();
             format!("{}\n", items.join(", "))
         }
@@ -536,6 +539,11 @@ pub fn parse_pg_array(text: &str) -> Option<Vec<PgArrayItem>> {
 
 /// One value as an SQL literal, per its column kind.
 pub fn sql_value(v: Option<&str>, kind: ValueKind) -> String {
+    sql_value_in(v, kind, Dialect::Postgres)
+}
+
+/// [`sql_value`] in `dialect` (how strings are escaped).
+pub fn sql_value_in(v: Option<&str>, kind: ValueKind, dialect: Dialect) -> String {
     let Some(v) = v else {
         return "NULL".into();
     };
@@ -547,7 +555,7 @@ pub fn sql_value(v: Option<&str>, kind: ValueKind) -> String {
     {
         return if b { "TRUE" } else { "FALSE" }.into();
     }
-    sql_literal(Some(v))
+    dialect.string_literal(Some(v))
 }
 
 fn sql_cell(s: &CopySelection<'_>, r: usize, c: usize) -> String {
@@ -556,12 +564,16 @@ fn sql_cell(s: &CopySelection<'_>, r: usize, c: usize) -> String {
     }
     let v = s.rows.get(r).and_then(|row| row.get(c)).cloned().flatten();
     let kind = s.columns.get(c).map_or(ValueKind::Text, kind_of);
-    sql_value(v.as_deref(), kind)
+    sql_value_in(v.as_deref(), kind, s.dialect)
 }
 
 fn inserts(s: &CopySelection<'_>) -> String {
     let table = s.table.unwrap_or(PLACEHOLDER_TABLE);
-    let cols: Vec<String> = s.columns.iter().map(|c| quote_ident(&c.name)).collect();
+    let cols: Vec<String> = s
+        .columns
+        .iter()
+        .map(|c| s.dialect.quote_ident(&c.name))
+        .collect();
     let cols = cols.join(", ");
     s.rows
         .iter()
@@ -599,7 +611,7 @@ fn updates(s: &CopySelection<'_>) -> String {
                 .map(|&c| {
                     format!(
                         "{} = {}",
-                        quote_ident(&s.columns[c].name),
+                        s.dialect.quote_ident(&s.columns[c].name),
                         sql_cell(s, i, c)
                     )
                 })
@@ -610,10 +622,12 @@ fn updates(s: &CopySelection<'_>) -> String {
                 .enumerate()
                 .map(|(j, k)| {
                     let v = key.rows.get(i).and_then(|r| r.get(j)).cloned().flatten();
-                    let name = quote_ident(&k.name);
+                    let name = s.dialect.quote_ident(&k.name);
                     match v {
                         None => format!("{name} IS NULL"),
-                        Some(v) => format!("{name} = {}", sql_value(Some(&v), kind_of(k))),
+                        Some(v) => {
+                            format!("{name} = {}", sql_value_in(Some(&v), kind_of(k), s.dialect))
+                        }
                     }
                 })
                 .collect();
@@ -998,6 +1012,28 @@ mod tests {
                 CopyFormat::Json,
                 CopyFormat::SqlInsert,
             ]
+        );
+    }
+
+    #[test]
+    fn snowflake_sql_quotes_upper_case_names_and_escapes_backslashes() {
+        let c = vec![
+            CopyColumn::new("ID", "NUMBER(38,0)"),
+            CopyColumn::new("name", "VARCHAR"),
+        ];
+        let r = vec![vec![v("1"), v(r"a\b'c")]];
+        let s = CopySelection {
+            table: Some("PUBLIC.ORDERS"),
+            dialect: Dialect::Snowflake,
+            ..CopySelection::new(&c, &r)
+        };
+        assert_eq!(
+            copy(CopyFormat::SqlInsert, &s),
+            "INSERT INTO PUBLIC.ORDERS (ID, \"name\") VALUES (1, 'a\\\\b''c');\n"
+        );
+        assert_eq!(
+            sql_value_in(v("x").as_deref(), ValueKind::Text, Dialect::Snowflake),
+            "'x'"
         );
     }
 }

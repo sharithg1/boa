@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use super::chars::{char_at, char_before, is_blank, is_ident, is_ident_start, with_lower};
+use super::dialect::Dialect;
 use crate::model::Schema;
 
 /// What a token is, for colouring.
@@ -330,11 +331,31 @@ pub fn tokenize(sql: &str, catalog: Option<&Catalog>) -> Vec<Token> {
 
 /// [`tokenize`] into a reused buffer (cleared first).
 pub fn tokenize_into(sql: &str, catalog: Option<&Catalog>, out: &mut Vec<Token>) {
+    tokenize_into_in(sql, catalog, Dialect::Postgres, out);
+}
+
+/// [`tokenize`] in `dialect`.
+pub fn tokenize_in(sql: &str, catalog: Option<&Catalog>, dialect: Dialect) -> Vec<Token> {
+    let mut out = Vec::new();
+    tokenize_into_in(sql, catalog, dialect, &mut out);
+    out
+}
+
+/// [`tokenize_into`] in `dialect`: Snowflake adds `//` comments, `\` escapes
+/// in '…' strings, `col:field` paths (not `:name` parameters) and its own
+/// keywords and types.
+pub fn tokenize_into_in(
+    sql: &str,
+    catalog: Option<&Catalog>,
+    dialect: Dialect,
+    out: &mut Vec<Token>,
+) {
     out.clear();
     let mut t = Tokenizer {
         sql,
         out,
         last_blank: false,
+        dialect,
     };
     t.run(catalog);
 }
@@ -344,6 +365,7 @@ struct Tokenizer<'a, 'o> {
     out: &'o mut Vec<Token>,
     /// The last token is a plain run of blanks only.
     last_blank: bool,
+    dialect: Dialect,
 }
 
 impl Tokenizer<'_, '_> {
@@ -383,8 +405,10 @@ impl Tokenizer<'_, '_> {
             let c = b[i];
             let next = at(i + 1);
 
-            // -- line comment
-            if c == b'-' && next == b'-' {
+            // -- line comment (and Snowflake's // one)
+            if (c == b'-' && next == b'-')
+                || (c == b'/' && next == b'/' && self.dialect.slash_comments())
+            {
                 let j = find_byte(b, i, b'\n').unwrap_or(n);
                 self.push(TokenKind::Comment, i, j);
                 i = j;
@@ -400,8 +424,11 @@ impl Tokenizer<'_, '_> {
             // 'string' with '' escapes; E'…' and N'…' prefixes stay with the string.
             if c == b'\'' || (matches!(c, b'E' | b'e' | b'N' | b'n') && next == b'\'') {
                 let mut j = if c == b'\'' { i + 1 } else { i + 2 };
+                let backslash = self.dialect.backslash_strings();
                 while j < n {
-                    if b[j] == b'\'' {
+                    if backslash && b[j] == b'\\' {
+                        j += 2;
+                    } else if b[j] == b'\'' {
                         if at(j + 1) == b'\'' {
                             j += 2;
                         } else {
@@ -438,8 +465,13 @@ impl Tokenizer<'_, '_> {
                     continue;
                 }
             }
+            // `col:field` in Snowflake: a path, not a parameter.
+            let path = c == b':'
+                && self.dialect.colon_paths()
+                && char_before(sql, i).is_some_and(|p| is_ident(p) || matches!(p, '"' | ']' | ')'));
             // :name / @name parameters (not :: casts)
-            if ((c == b':' && next != b':' && (i == 0 || b[i - 1] != b':')) || c == b'@')
+            if !path
+                && ((c == b':' && next != b':' && (i == 0 || b[i - 1] != b':')) || c == b'@')
                 && (next.is_ascii_alphabetic() || next == b'_')
             {
                 let mut j = i + 2;
@@ -494,9 +526,12 @@ impl Tokenizer<'_, '_> {
                         p.kind == TokenKind::Operator && p.text(sql).ends_with(suffix)
                     })
                 };
-                let after_dot = op_ending(".");
                 // `x::name`: whatever follows a cast is a type, even a user-defined one.
                 let after_cast = op_ending("::");
+                // A name after a `.`, or a Snowflake path's `:`.
+                let after_dot =
+                    op_ending(".") || (self.dialect.colon_paths() && !after_cast && op_ending(":"));
+                let dialect = self.dialect;
                 let kind = with_lower(word, |lower| {
                     if after_cast {
                         TokenKind::Type
@@ -506,9 +541,9 @@ impl Tokenizer<'_, '_> {
                     {
                         // `timestamp with time zone`: the whole phrase is the type.
                         TokenKind::Type
-                    } else if !after_dot && is_keyword(lower) {
+                    } else if !after_dot && dialect.is_keyword(lower) {
                         TokenKind::Keyword
-                    } else if !after_dot && is_type(lower) {
+                    } else if !after_dot && dialect.is_type(lower) {
                         TokenKind::Type
                     } else {
                         ident_kind(lower, sql, j, catalog)
@@ -846,6 +881,67 @@ mod tests {
                 "operator:."
             ]
         );
+    }
+
+    fn sf_kinds(sql: &str) -> Vec<String> {
+        let toks = tokenize_in(sql, None, Dialect::Snowflake);
+        let joined: String = toks.iter().map(|t| t.text(sql)).collect();
+        assert_eq!(joined, sql);
+        toks.iter()
+            .filter(|t| !trim(t.text(sql)).is_empty())
+            .map(|t| format!("{}:{}", t.kind.as_str(), trim(t.text(sql))))
+            .collect()
+    }
+
+    #[test]
+    fn snowflake_dollar_bodies_paths_comments_and_escapes() {
+        assert_eq!(
+            sf_kinds("select $$ it's; -- not a comment $$ // tail"),
+            [
+                "keyword:select",
+                "string:$$ it's; -- not a comment $$",
+                "comment:// tail"
+            ]
+        );
+        // `col:field` is a path into a VARIANT, not a `:param`.
+        assert_eq!(
+            sf_kinds("v:customer.name::string, v:items[0]"),
+            [
+                "plain:v",
+                "operator::",
+                "plain:customer",
+                "operator:.",
+                "plain:name",
+                "operator:::",
+                "type:string",
+                "plain:, v",
+                "operator::",
+                "plain:items",
+                "operator:[",
+                "number:0",
+                "operator:]"
+            ]
+        );
+        // A path step named like a keyword is still a name.
+        assert_eq!(
+            sf_kinds("v:select"),
+            ["plain:v", "operator::", "plain:select"]
+        );
+        // `\'` doesn't end a Snowflake string.
+        assert_eq!(
+            sf_kinds(r"'it\'s' qualify"),
+            [r"string:'it\'s'", "keyword:qualify"]
+        );
+        // A bind parameter still reads as one.
+        assert_eq!(
+            sf_kinds("where a = :p"),
+            ["keyword:where", "plain:a", "operator:=", "param::p"]
+        );
+        // Postgres keeps its own reading.
+        assert_eq!(kinds("// x"), ["operator://", "plain:x"]);
+        assert_eq!(kinds("x :p"), ["plain:x", "param::p"]);
+        assert_eq!(kinds("variant"), ["plain:variant"]);
+        assert_eq!(sf_kinds("variant"), ["type:variant"]);
     }
 
     #[test]

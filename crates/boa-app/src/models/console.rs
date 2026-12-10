@@ -19,8 +19,9 @@ use boa_core::error::CmdError;
 use boa_core::grid::conn_tag::is_production;
 use boa_core::model::QueryResult;
 use boa_core::pg::CancelHandle;
+use boa_core::sql::Dialect;
 use boa_core::sql::guard::Risk;
-use boa_core::state::guards::{RunContext, RunGuard, check_redis_run, check_run};
+use boa_core::state::guards::{RunContext, RunGuard, check_redis_run, check_run_in};
 use boa_core::state::history::OutputEntry;
 use gpui::{Context, EventEmitter, SharedString, Task};
 use kit::toasts::NewToast;
@@ -194,7 +195,10 @@ impl Console {
         let guard = if redis {
             check_redis_run(&text, ctx)
         } else {
-            check_run(&text, ctx)
+            let dialect = saved
+                .as_ref()
+                .map_or_else(Dialect::default, |s| Dialect::of(s.config.kind));
+            check_run_in(&text, ctx, dialect)
         };
         match guard {
             RunGuard::Go => self.execute(text, cx),

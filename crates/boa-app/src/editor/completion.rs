@@ -7,7 +7,7 @@
 use std::ops::Range;
 
 use boa_core::sql::{
-    CompleteOptions, Completion, CompletionKind, CompletionResult, Schema, complete,
+    CompleteOptions, Completion, CompletionKind, CompletionResult, Dialect, Schema, complete,
 };
 
 /// Rows the popup shows before scrolling; PageUp / PageDown move this many - 1.
@@ -24,10 +24,31 @@ pub fn complete_at(
     default_schema: Option<&str>,
     explicit: bool,
 ) -> Option<CompletionResult> {
+    complete_at_in(
+        sql,
+        pos,
+        schemas,
+        default_schema,
+        explicit,
+        Dialect::Postgres,
+    )
+}
+
+/// [`complete_at`] in `dialect`: names are quoted as it needs, and
+/// Snowflake's search path is `PUBLIC`.
+pub fn complete_at_in(
+    sql: &str,
+    pos: usize,
+    schemas: &[Schema],
+    default_schema: Option<&str>,
+    explicit: bool,
+    dialect: Dialect,
+) -> Option<CompletionResult> {
     let opts = CompleteOptions {
         default_schema: default_schema.map(str::to_owned),
-        search_path: vec!["public".to_owned()],
+        search_path: vec![dialect.fold("public")],
         explicit,
+        dialect,
         ..CompleteOptions::default()
     };
     complete(sql, pos, schemas, &opts).filter(|r| !r.items.is_empty())

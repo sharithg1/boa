@@ -39,6 +39,7 @@ use boa_core::backend::{Backend, LinkEvent};
 use boa_core::connections::{ConnConfig, SavedConnection};
 use boa_core::error::CmdError;
 use boa_core::pg::{ConnectInfo, PingInfo};
+use boa_core::sql::Dialect;
 use boa_core::state::guards::CloseAction;
 use boa_core::state::prefs::apply_order;
 use boa_core::state::reconnect::{
@@ -391,6 +392,17 @@ impl Connections {
         self.saved.iter().find(|c| c.config.id == id)
     }
 
+    /// The SQL dialect of a connection (Postgres when unknown).
+    pub fn dialect(&self, id: &str) -> Dialect {
+        self.get(id)
+            .map_or_else(Dialect::default, |c| Dialect::of(c.config.kind))
+    }
+
+    /// A Snowflake connection.
+    pub fn is_snowflake(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|c| c.config.kind.is_snowflake())
+    }
+
     /// The databases of a connected connection (empty otherwise).
     pub fn databases(&self, id: &str) -> Vec<String> {
         match self.state.get(id) {
@@ -458,6 +470,14 @@ impl Connections {
     /// password); Redis: `redis://user@host:port/<index>`.
     pub fn connection_string(&self, id: &str, database: Option<&str>) -> Option<String> {
         let c = &self.get(id)?.config;
+        if c.kind.is_snowflake() {
+            let db = database.map_or_else(|| c.default_database(), str::to_owned);
+            return Some(boa_core::snowflake::connection_url(
+                &c.user,
+                &c.snowflake().account,
+                &db,
+            ));
+        }
         if c.kind.is_redis() {
             let scheme = match c.ssl_mode {
                 boa_core::connections::SslMode::Disable
@@ -1517,6 +1537,7 @@ pub mod dev {
             environment: None,
             color: None,
             ssh: None,
+            snowflake: None,
         }
     }
 

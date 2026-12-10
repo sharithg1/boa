@@ -362,6 +362,7 @@ mod live {
                 environment: None,
                 color: None,
                 ssh: None,
+                snowflake: None,
             };
             futures::executor::block_on(backend.save_connection(cfg, Some("boa".into()), true))
                 .unwrap();

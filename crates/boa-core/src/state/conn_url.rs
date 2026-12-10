@@ -310,6 +310,7 @@ pub fn blank_config(id: String) -> ConnConfig {
         environment: None,
         color: None,
         ssh: None,
+        snowflake: None,
     }
 }
 
@@ -325,11 +326,32 @@ pub fn blank_redis_config(id: String) -> ConnConfig {
     }
 }
 
+/// A new Snowflake connection's form: no host or port (an account over
+/// HTTPS), key-pair sign-in; account, user and database to fill in.
+pub fn blank_snowflake_config(id: String) -> ConnConfig {
+    ConnConfig {
+        kind: DbKind::Snowflake,
+        host: String::new(),
+        port: DbKind::Snowflake.default_port(),
+        user: String::new(),
+        database: String::new(),
+        ssl_mode: SslMode::VerifyFull,
+        snowflake: Some(crate::connections::SnowflakeSettings::default()),
+        ..blank_config(id)
+    }
+}
+
 /// Switches the form to `kind`, swapping fields that still hold the other
 /// kind's defaults (port, user, database, TLS mode).
 pub fn switch_kind(cfg: &mut ConnConfig, kind: DbKind) {
     if cfg.kind == kind {
         return;
+    }
+    if kind == DbKind::Snowflake && cfg.snowflake.is_none() {
+        cfg.snowflake = Some(Default::default());
+    }
+    if cfg.kind == DbKind::Snowflake && trim(&cfg.host).is_empty() {
+        cfg.host = blank_kind(kind).host;
     }
     let (from, to) = (blank_kind(cfg.kind), blank_kind(kind));
     if cfg.port == from.port || cfg.port == 0 {
@@ -351,6 +373,7 @@ fn blank_kind(kind: DbKind) -> ConnConfig {
     match kind {
         DbKind::Postgres => blank_config(String::new()),
         DbKind::Redis => blank_redis_config(String::new()),
+        DbKind::Snowflake => blank_snowflake_config(String::new()),
     }
 }
 
@@ -359,12 +382,25 @@ fn default_database(kind: DbKind) -> &'static str {
     match kind {
         DbKind::Postgres => "postgres",
         DbKind::Redis => "0",
+        DbKind::Snowflake => "",
     }
 }
 
 /// The Name field's placeholder: `<database or postgres>@<host or localhost>`
 /// (Redis: `db<index>@<host>`).
 pub fn name_placeholder(cfg: &ConnConfig) -> String {
+    if cfg.kind == DbKind::Snowflake {
+        let account = crate::snowflake::normalize_account(&cfg.snowflake().account);
+        let account = if account.is_empty() {
+            "snowflake".to_owned()
+        } else {
+            account
+        };
+        return match trim(&cfg.database) {
+            "" => account,
+            db => format!("{db}@{account}"),
+        };
+    }
     let redis_db;
     let db = if cfg.kind == DbKind::Redis {
         redis_db = crate::redis::db_name(crate::redis::db_index(&cfg.database).unwrap_or(0));
@@ -388,7 +424,7 @@ pub fn name_placeholder(cfg: &ConnConfig) -> String {
 pub fn named(cfg: &ConnConfig) -> ConnConfig {
     let mut out = cfg.clone();
     out.name = match trim(&cfg.name) {
-        "" if cfg.kind == DbKind::Redis => name_placeholder(cfg),
+        "" if cfg.kind != DbKind::Postgres => name_placeholder(cfg),
         "" => format!("{}@{}", cfg.database, cfg.host),
         name => name.to_owned(),
     };
@@ -399,6 +435,21 @@ pub fn named(cfg: &ConnConfig) -> ConnConfig {
         db => db.to_owned(),
     };
     out.ssh = clean_ssh(cfg.ssh.as_ref());
+    if cfg.kind == DbKind::Snowflake {
+        // Reached over HTTPS by account: no host, port or tunnel.
+        out.host = String::new();
+        out.port = DbKind::Snowflake.default_port();
+        out.ssh = None;
+        let mut sf = cfg.snowflake();
+        sf.account = trim(&sf.account).to_owned();
+        let some = |v: Option<String>| v.map(|v| trim(&v).to_owned()).filter(|v| !v.is_empty());
+        sf.warehouse = some(sf.warehouse);
+        sf.role = some(sf.role);
+        sf.private_key_path = some(sf.private_key_path);
+        out.snowflake = Some(sf);
+    } else {
+        out.snowflake = None;
+    }
     out
 }
 
@@ -410,6 +461,18 @@ pub fn form_valid(cfg: &ConnConfig) -> bool {
         DbKind::Postgres => !trim(&cfg.user).is_empty(),
         DbKind::Redis => {
             trim(&cfg.database).is_empty() || crate::redis::db_index(&cfg.database).is_some()
+        }
+        DbKind::Snowflake => {
+            let sf = cfg.snowflake();
+            let key_ok = sf.auth != crate::connections::SnowflakeAuth::KeyPair
+                || sf
+                    .private_key_path
+                    .as_deref()
+                    .is_some_and(|k| !trim(k).is_empty());
+            return !trim(&sf.account).is_empty()
+                && !trim(&cfg.user).is_empty()
+                && !trim(&cfg.database).is_empty()
+                && key_ok;
         }
     };
     !trim(&cfg.host).is_empty() && kind_ok && cfg.port > 0 && ssh_valid(cfg.ssh.as_ref())
@@ -661,5 +724,53 @@ mod tests {
         cfg.user = "me".into();
         cfg.ssh = Some(ssh(true, "", "", SshAuth::Agent));
         assert!(!form_valid(&cfg));
+    }
+
+    #[test]
+    fn snowflake_forms() {
+        use crate::connections::SnowflakeAuth;
+        let mut cfg = blank_config("x".into());
+        switch_kind(&mut cfg, DbKind::Snowflake);
+        assert_eq!(
+            (cfg.port, cfg.user.as_str(), cfg.database.as_str()),
+            (443, "", "")
+        );
+        assert_eq!(cfg.snowflake().auth, SnowflakeAuth::KeyPair);
+        assert!(!form_valid(&cfg), "account, user, database and key needed");
+        let sf = cfg.snowflake.as_mut().unwrap();
+        sf.account = " https://myorg-acct.snowflakecomputing.com ".into();
+        sf.private_key_path = Some("~/.ssh/sf.p8".into());
+        sf.warehouse = Some("  ".into());
+        cfg.user = "ME".into();
+        assert!(!form_valid(&cfg));
+        cfg.database = "analytics".into();
+        assert!(form_valid(&cfg));
+        assert_eq!(name_placeholder(&cfg), "analytics@myorg-acct");
+        cfg.ssh = Some(SshTunnel {
+            enabled: true,
+            host: "bastion".into(),
+            port: None,
+            user: "u".into(),
+            auth: SshAuth::Agent,
+            identity_file: None,
+        });
+        let n = named(&cfg);
+        assert_eq!(n.name, "analytics@myorg-acct");
+        assert_eq!((n.host.as_str(), n.port), ("", 443));
+        assert!(n.ssh.is_none() && n.tunnel().is_none());
+        assert_eq!(n.snowflake().warehouse, None, "blank settings are dropped");
+        assert_eq!(n.default_database(), "ANALYTICS");
+
+        // Browser SSO needs no key.
+        cfg.snowflake.as_mut().unwrap().private_key_path = None;
+        assert!(!form_valid(&cfg));
+        cfg.snowflake.as_mut().unwrap().auth = SnowflakeAuth::Browser;
+        assert!(form_valid(&cfg));
+
+        // Back to Postgres: its defaults, and no Snowflake settings saved.
+        switch_kind(&mut cfg, DbKind::Postgres);
+        assert_eq!((cfg.host.as_str(), cfg.port), ("localhost", 5432));
+        assert_eq!(cfg.ssl_mode, SslMode::Prefer);
+        assert!(named(&cfg).snowflake.is_none());
     }
 }

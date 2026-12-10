@@ -27,16 +27,20 @@ pub(crate) mod highlight;
 mod outline;
 mod statement;
 
-pub use completion::{Accept, Move, VISIBLE_ROWS, accept, complete_at, is_trigger, moved};
+pub use completion::{
+    Accept, Move, VISIBLE_ROWS, accept, complete_at, complete_at_in, is_trigger, moved,
+};
 pub use highlight::{SharedCatalog, SqlHighlighter, style_runs, token_style};
-pub use statement::{sql_to_run, statement_on, statements_on};
+pub use statement::{
+    sql_to_run, sql_to_run_in, statement_on, statement_on_in, statements_on, statements_on_in,
+};
 
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use boa_core::sql::{Catalog, CompletionResult, Schema, Span};
+use boa_core::sql::{Catalog, CompletionResult, Dialect, Schema, Span};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
@@ -172,6 +176,8 @@ pub struct SqlEditor {
     /// A Redis console: commands are lines (`boa_core::redis::command_at`),
     /// no SQL completion.
     redis: bool,
+    /// The SQL dialect: how statements split, highlight and complete.
+    dialect: Dialect,
     /// The statement under the caret (focused, no selection).
     outlined: Option<Range<usize>>,
     /// What is drawn: (range, armed).
@@ -281,6 +287,7 @@ impl SqlEditor {
             palette,
             default_schema: None,
             redis: false,
+            dialect: Dialect::Postgres,
             outlined: None,
             drawn: None,
             completion: None,
@@ -369,6 +376,22 @@ impl SqlEditor {
         }
     }
 
+    /// The SQL dialect of the console's connection (Snowflake or Postgres).
+    pub fn set_dialect(&mut self, dialect: Dialect, cx: &mut Context<Self>) {
+        if self.dialect != dialect {
+            self.dialect = dialect;
+            self.completion = None;
+            let factory = self.highlighter_factory();
+            self.state
+                .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn dialect(&self) -> Dialect {
+        self.dialect
+    }
+
     /// The colour theme changed: the highlighter keeps its own copy of the
     /// palette (it styles runs without an `App`), so give it a new one.
     fn on_theme(&mut self, cx: &mut Context<Self>) {
@@ -388,7 +411,7 @@ impl SqlEditor {
         if self.redis {
             highlight::redis_factory(self.palette.clone())
         } else {
-            highlight::factory(self.catalog.clone(), self.palette.clone())
+            highlight::factory_in(self.catalog.clone(), self.palette.clone(), self.dialect)
         }
     }
 
@@ -402,7 +425,7 @@ impl SqlEditor {
         if self.redis {
             boa_core::redis::command_at(text, pos)
         } else {
-            statement_on(text, pos)
+            statement_on_in(text, pos, self.dialect)
         }
     }
 
@@ -431,7 +454,7 @@ impl SqlEditor {
                 selected.to_owned()
             }
         } else {
-            sql_to_run(&text, selection)?
+            sql_to_run_in(&text, selection, self.dialect)?
         };
         cx.emit(RunStatement { sql: sql.clone() });
         Some(sql)
@@ -466,7 +489,7 @@ impl SqlEditor {
             }
             return;
         }
-        let items = statements_on(&text, selection.start);
+        let items = statements_on_in(&text, selection.start, self.dialect);
         if items.is_empty() {
             return;
         }
@@ -526,12 +549,19 @@ impl SqlEditor {
             return;
         }
         let text = self.text(cx);
-        self.completion = complete_at(&text, pos, &self.schemas, self.default_schema(), explicit)
-            .map(|result| OpenCompletion {
-                result,
-                selected: 0,
-                explicit,
-            });
+        self.completion = complete_at_in(
+            &text,
+            pos,
+            &self.schemas,
+            self.default_schema(),
+            explicit,
+            self.dialect,
+        )
+        .map(|result| OpenCompletion {
+            result,
+            selected: 0,
+            explicit,
+        });
         self.list_scroll.scroll_to_item(0);
         cx.notify();
     }

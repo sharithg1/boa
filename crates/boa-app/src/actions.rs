@@ -31,6 +31,9 @@ actions!(
         /// ⌘⌥T / Boa → Color Theme… / "Color Theme…" in the ⌘K palette:
         /// opens kit's theme picker over the main window (`RootView`).
         SelectColorTheme,
+        /// Help → What's New / "What's New" in the ⌘K palette: shows the
+        /// running version's release notes (`models::whats_new`).
+        WhatsNew,
         /// ⌘H / Boa → Hide Boa.
         Hide,
         /// ⌥⌘H / Boa → Hide Others.

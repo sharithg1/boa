@@ -73,6 +73,8 @@ pub enum ActionKind {
     History,
     /// Opens the colour theme picker (⌘⌥T).
     ColorTheme,
+    /// Shows the running version's release notes (Help → What's New).
+    WhatsNew,
 }
 
 /// A command listed after the tables (CommandPalette.tsx `ACTIONS`).
@@ -86,7 +88,7 @@ pub struct PaletteAction {
 }
 
 /// The palette's commands.
-pub const ACTIONS: [PaletteAction; 2] = [
+pub const ACTIONS: [PaletteAction; 3] = [
     PaletteAction {
         id: "history",
         label: "Query History",
@@ -108,6 +110,23 @@ pub const ACTIONS: [PaletteAction; 2] = [
             "preferences",
         ],
         kind: ActionKind::ColorTheme,
+    },
+    PaletteAction {
+        id: "whats-new",
+        label: "What's New",
+        keys: "",
+        words: &[
+            "what's",
+            "whats",
+            "new",
+            "release",
+            "notes",
+            "changelog",
+            "changes",
+            "update",
+            "version",
+        ],
+        kind: ActionKind::WhatsNew,
     },
 ];
 
@@ -505,6 +524,7 @@ impl CommandPalette {
                 ActionKind::History => state.history.update(cx, |h, cx| h.set_open(true, cx)),
                 // After the palette has closed (and given the focus back).
                 ActionKind::ColorTheme => crate::app::open_theme_picker(cx),
+                ActionKind::WhatsNew => crate::app::show_whats_new(cx),
             },
         }
     }
@@ -657,6 +677,7 @@ impl CommandPalette {
         let icon_el = match a.kind {
             ActionKind::History => BoaIcon::History.icon(),
             ActionKind::ColorTheme => gpui_component::Icon::new(IconName::Palette),
+            ActionKind::WhatsNew => gpui_component::Icon::new(IconName::Info),
         };
         Self::row_shell(i, selected, p, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.choose(Choice::Action(a), cx)))

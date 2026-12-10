@@ -37,8 +37,11 @@ use boa_core::grid::edits::{
 use boa_core::grid::grid_edits::{
     EditStatement, EditTarget, Editability, Pending, build_statements, editability,
 };
-use boa_core::grid::table_query::{ColumnSort, TableQuery, cycle_sort, sort_state, table_select};
+use boa_core::grid::table_query::{
+    ColumnSort, TableQuery, TableSelect, cycle_sort_in, sort_state_in, table_select_in,
+};
 use boa_core::model::{QueryResult, Table};
+use boa_core::sql::Dialect;
 use boa_core::state::history::OutputEntry;
 use gpui::{App, Context, EventEmitter, Global, Subscription, Task, WeakEntity};
 use kit::toasts::{NewToast, ToastKind};
@@ -48,6 +51,9 @@ use super::layout::PanelKind;
 use super::workspaces::{TabId, now_ms};
 use crate::app_state::AppState;
 use crate::grid::error::RunError;
+
+/// Why a Snowflake table tab's rows can't be edited (phase 2).
+pub const SNOWFLAKE_READ_ONLY: &str = "Read-only: editing Snowflake tables is not supported yet";
 
 /// How long the submit success toasts show (`pushToast(…, 3000)`).
 pub const SUBMITTED_TOAST_FOR: Duration = Duration::from_millis(3000);
@@ -98,6 +104,10 @@ pub struct TableTab {
     pub tab_id: TabId,
     pub schema: String,
     pub table: String,
+    /// The connection's SQL dialect (how names are quoted and folded).
+    pub dialect: Dialect,
+    /// A Snowflake table: read-only (edits are not supported there yet).
+    snowflake: bool,
     /// The filter bar's applied WHERE / ORDER BY, trimmed; empty when unset.
     pub where_clause: String,
     pub order_by: String,
@@ -192,6 +202,9 @@ impl TableTab {
         cx: &mut Context<Self>,
     ) -> Self {
         let connections = AppState::try_global(cx).map(|s| s.connections.clone());
+        let dialect = connections
+            .as_ref()
+            .map_or_else(Dialect::default, |c| c.read(cx).dialect(&key.connection_id));
         let subscription = connections.map(|c| {
             cx.observe(&c, |this: &mut Self, _, cx| {
                 if this.result.is_none() && !this.loading && this.error.is_none() {
@@ -212,6 +225,8 @@ impl TableTab {
             tab_id,
             schema: schema.into(),
             table: table.into(),
+            dialect,
+            snowflake: dialect.is_snowflake(),
             where_clause: String::new(),
             order_by: String::new(),
             offset: 0,
@@ -244,8 +259,9 @@ impl TableTab {
         }
     }
 
-    fn select(&self) -> boa_core::grid::table_query::TableSelect {
-        table_select(&self.schema, &self.table, &self.query())
+    /// The statement the tab pages through, or why a clause is refused.
+    pub fn select(&self) -> TableSelect {
+        table_select_in(&self.schema, &self.table, &self.query(), self.dialect)
     }
 
     /// Whether the tab's connection is connected.
@@ -394,14 +410,14 @@ impl TableTab {
     pub fn sort_by(&mut self, column: &str, additive: bool, cx: &mut Context<Self>) -> bool {
         let q = TableQuery {
             filter: self.where_clause.clone(),
-            order_by: cycle_sort(&self.order_by, column, additive),
+            order_by: cycle_sort_in(&self.order_by, column, additive, self.dialect),
         };
         self.request(TableNav::Query(q), cx)
     }
 
     /// The header arrows: the ORDER BY's sorts by column name.
     pub fn sort_state(&self) -> Vec<(String, ColumnSort)> {
-        sort_state(&self.order_by)
+        sort_state_in(&self.order_by, self.dialect)
     }
 
     /// The open "Discard N pending changes?" prompt of this tab.
@@ -464,6 +480,11 @@ impl TableTab {
     /// Whether the shown rows can be edited (tables with a primary key, all
     /// of it in the result), else why not.
     pub fn editability(&self, cx: &App) -> Editability {
+        if self.snowflake {
+            return Editability::ReadOnly {
+                reason: SNOWFLAKE_READ_ONLY,
+            };
+        }
         let columns = self.result.as_ref().map_or(&[][..], |r| &r.columns[..]);
         editability(self.meta(cx).as_ref(), columns)
     }

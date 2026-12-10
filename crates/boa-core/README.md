@@ -1,6 +1,6 @@
 # boa-core
 
-Boa's backend without any UI dependency: Postgres sessions, paging,
+Boa's backend without any UI dependency: Postgres (and Redis, Snowflake) sessions, paging,
 cancel, reconnect / retry-safety rules, read-only enforcement (`pg`), one
 operation at a time per session (`pg::ops`), introspection and DDL
 (`pg::catalog`), CSV export (`pg::export`), transaction-state probe
@@ -177,6 +177,43 @@ nothing; `table_ddl`, `apply_edits` and `set_tx_mode` fail with code
 `unsupported`; `export_csv` re-runs the (read-only) commands and writes the rows.
 Read-only connections refuse commands the server flags as writing.
 
+## Snowflake
+
+`kind: "snowflake"` connections (`snowflake.rs`, on `snowflake-connector-rs`,
+MIT) have no host, port or SSH tunnel: `ConnConfig::snowflake`
+(`SnowflakeSettings`: `account`, optional `warehouse` / `role`, `auth`:
+`key-pair` (default) / `browser` (SSO) / `password`, and `privateKeyPath`, a
+PKCS#8 `.p8` file) is written only for them, so older files and Postgres /
+Redis entries stay byte-identical. The stored password is the password, or
+the private key's passphrase for key-pair sign-in.
+
+- One signed-in session per connection (browser SSO opens the browser once);
+  an expired session signs in again and the call is retried once.
+- `connect` / `list_databases`: `SHOW DATABASES`; `list_schemas` /
+  `introspect`: `SHOW SCHEMAS / TABLES / VIEWS / COLUMNS / PRIMARY KEYS /
+  IMPORTED KEYS` (fully qualified, no warehouse needed, run in parallel);
+  `ping`: `SELECT CURRENT_VERSION()`; `table_ddl`: `GET_DDL`.
+- `run_query`: the connection's statements run one at a time in arrival
+  order (`USE DATABASE` first when the database differs), cancellable while
+  waiting or running (by query id). A page reads result partitions until it
+  has `limit` rows plus one; later pages of the same query read
+  `RESULT_SCAN('<query id>')` with LIMIT / OFFSET (or run it again when the
+  stored result is gone). Several statements run in order, the last one's
+  rows are returned. VARIANT / OBJECT / ARRAY are JSON, BINARY upper-case
+  hex, NUMBER keeps its scale, timestamps carry their offset (LTZ in UTC).
+- `export_csv` streams every row of a query through the CSV writer.
+- Read-only connections refuse statements that may write
+  (`sql::guard::snowflake_write`) before anything is sent: Snowflake has no
+  read-only session, so a read-only role is the real safeguard.
+- `set_tx_mode` to manual, `apply_edits` and explicit transactions (`BEGIN`)
+  fail with code `unsupported` (phase 2).
+
+SQL logic that depends on the server takes a `sql::Dialect` (Postgres, the
+default, or Snowflake: bare names fold to UPPER case, `//` comments, `\'` in
+strings, `col:field` paths): the `*_in(…, Dialect)` variants of the
+tokenizer, statement splitting, guards, completion, table queries, copy-as
+and table metadata. The functions without a dialect are Postgres's, as before.
+
 ## Tests
 
 `cargo test -p boa-core`. The live tests (`pg::tests::live_*`,
@@ -189,6 +226,17 @@ password) and `BOA_REDIS_AUTH_PORT` (password `boa-secret`) are set, e.g.
 `docker run -d --name boa-redis -p 6379:6379 redis:7` and
 `docker run -d --name boa-redis-auth -p 6380:6379 redis:7 redis-server --requirepass boa-secret`;
 they use db 15 and only `boa_test:*` keys.
+
+The live Snowflake tests (`snowflake::tests::live_*`) run when
+`BOA_SNOWFLAKE_ACCOUNT`, `BOA_SNOWFLAKE_USER`, `BOA_SNOWFLAKE_DATABASE` and a
+way to sign in are set, with `BOA_SNOWFLAKE_WAREHOUSE` (needed for the
+queries) and optionally `BOA_SNOWFLAKE_ROLE`. The sign-in is
+`BOA_SNOWFLAKE_PRIVATE_KEY_PATH` (a PKCS#8 key;
+`BOA_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE` if it is encrypted) or else
+`BOA_SNOWFLAKE_PASSWORD`. With MFA (Duo), each password sign-in waits for a
+push to be approved; the tests sign in three times. They only read (the
+explorer, DDL, paging, cancel, a CSV export to a temp file). Browser SSO is
+never tested automatically: it opens a browser.
 
 `#[ignore]`d checks on this machine's real data (they read a copy, print
 counts only): `state::local_storage::tests::real_local_storage_keys`. The

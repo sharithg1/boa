@@ -126,6 +126,7 @@ fn save_connections(dir: &Path, ids: &[&str]) {
             environment: None,
             color: None,
             ssh: None,
+            snowflake: None,
         };
         store::upsert(dir, config, Some("pw".into()), true).unwrap();
     }

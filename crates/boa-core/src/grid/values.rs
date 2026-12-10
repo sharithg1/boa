@@ -58,6 +58,9 @@ const TEMPORAL: &[&str] = &[
     "timetz",
     "timestamp",
     "timestamptz",
+    "timestamp_ntz",
+    "timestamp_ltz",
+    "timestamp_tz",
     "datetime",
     "datetime0",
     "datetime1",
@@ -93,6 +96,8 @@ const NUMERIC: &[&str] = &[
     "oid",
     "decimal",
     "numeric",
+    "number",
+    "byteint",
     "dec",
     "real",
     "double",
@@ -118,7 +123,8 @@ pub fn value_kind(ty: &str) -> ValueKind {
         return ValueKind::Array;
     }
     match t {
-        "json" | "jsonb" => return ValueKind::Json,
+        // Snowflake's semi-structured types come as JSON text.
+        "json" | "jsonb" | "variant" | "object" | "array" => return ValueKind::Json,
         "bool" | "boolean" => return ValueKind::Boolean,
         "uuid" => return ValueKind::Uuid,
         _ => {}

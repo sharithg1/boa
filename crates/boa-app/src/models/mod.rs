@@ -18,6 +18,7 @@
 //! | [`exports`] | [`exports::Exports`]: CSV export options (csv-export.json), running exports, cancel | Phase 7 |
 //! | [`session`] | [`session::Session`]: session.json (restore, debounced save, reconnect at launch), localStorage import | Phase 7 |
 //! | [`updates`] | [`updates::Updates`]: update checks, download, restart to update | Phase 8 |
+//! | [`whats_new`] | [`whats_new::WhatsNew`]: what's new after an update (CHANGELOG.md, whats-new.json) | |
 
 pub mod catalogs;
 pub mod connections;
@@ -30,4 +31,5 @@ pub mod session;
 pub mod table_tab;
 pub mod transactions;
 pub mod updates;
+pub mod whats_new;
 pub mod workspaces;

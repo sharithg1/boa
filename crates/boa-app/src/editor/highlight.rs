@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use boa_core::sql::{Catalog, Token, TokenKind, tokenize_into};
+use boa_core::sql::{Catalog, Dialect, Token, TokenKind, tokenize_into_in};
 use gpui::{Context, FontStyle, HighlightStyle, SharedString, Window};
 use gpui_component::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter,
@@ -105,6 +105,8 @@ pub struct SqlHighlighter {
     palette: Palette,
     /// A Redis console: redis-cli syntax (`boa_core::redis::tokenize`).
     redis: bool,
+    /// The SQL dialect (Snowflake: `//` comments, `col:field` paths, its keywords).
+    dialect: Dialect,
 }
 
 impl SqlHighlighter {
@@ -114,6 +116,15 @@ impl SqlHighlighter {
             catalog,
             palette,
             redis: false,
+            dialect: Dialect::Postgres,
+        }
+    }
+
+    /// A highlighter for SQL in `dialect`.
+    pub fn with_dialect(catalog: SharedCatalog, palette: Palette, dialect: Dialect) -> Self {
+        Self {
+            dialect,
+            ..Self::new(catalog, palette)
         }
     }
 
@@ -132,7 +143,7 @@ impl SqlHighlighter {
             return;
         }
         let catalog = self.catalog.borrow();
-        tokenize_into(text, catalog.as_ref(), &mut self.tokens);
+        tokenize_into_in(text, catalog.as_ref(), self.dialect, &mut self.tokens);
     }
 
     pub fn tokens(&self) -> &[Token] {
@@ -192,11 +203,21 @@ pub fn redis_factory(palette: Palette) -> InputHighlighterFactory {
 /// The factory the editor state calls to create its highlighter (whatever
 /// language name it asks for: SQL; Redis consoles use [`redis_factory`]).
 pub fn factory(catalog: SharedCatalog, palette: Palette) -> InputHighlighterFactory {
+    factory_in(catalog, palette, Dialect::Postgres)
+}
+
+/// [`factory`] for SQL in `dialect`.
+pub fn factory_in(
+    catalog: SharedCatalog,
+    palette: Palette,
+    dialect: Dialect,
+) -> InputHighlighterFactory {
     Rc::new(move |_language: &str| {
-        Some(
-            Box::new(SqlHighlighter::new(catalog.clone(), palette.clone()))
-                as Box<dyn InputHighlighter>,
-        )
+        Some(Box::new(SqlHighlighter::with_dialect(
+            catalog.clone(),
+            palette.clone(),
+            dialect,
+        )) as Box<dyn InputHighlighter>)
     })
 }
 

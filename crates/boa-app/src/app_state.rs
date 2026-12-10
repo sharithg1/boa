@@ -20,6 +20,7 @@ use crate::models::prefs::Prefs;
 use crate::models::session::Session;
 use crate::models::transactions::Transactions;
 use crate::models::updates::Updates;
+use crate::models::whats_new::WhatsNew;
 use crate::models::workspaces::Workspaces;
 
 /// Overrides the config dir for the whole app (dev runs, screenshots, tests).
@@ -51,6 +52,7 @@ pub struct AppState {
     pub exports: Entity<Exports>,
     pub session: Entity<Session>,
     pub updates: Entity<Updates>,
+    pub whats_new: Entity<WhatsNew>,
 }
 
 impl Global for AppState {}
@@ -88,6 +90,7 @@ impl AppState {
             exports: cx.new(|_| Exports::load(config_dir)),
             session: cx.new(|_| Session::new(config_dir)),
             updates: cx.new(|_| Updates::new()),
+            whats_new: cx.new(|_| WhatsNew::load(config_dir)),
         };
         cx.set_global(state.clone());
         // The saved colour theme, before any window, and its changes.

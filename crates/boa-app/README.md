@@ -49,11 +49,24 @@ src/
 | `connections.json`, `history-<id>.jsonl` | boa-core | unchanged from the Tauri app |
 | `prefs.json` | `models::prefs::Prefs` via `boa_core::state::prefs` | exactly `boa.prefs.v2` (camelCase, same fields; unknown fields kept) |
 | `session.json` | `models::session::Session` (the only writer; Layout's panel flags included) | exactly `boa.session.v1` (`JSON.stringify(pick(state))`: same keys, same order, no others) |
+| `whats-new.json` | `models::whats_new::WhatsNew` via `boa_core::state::whats_new` | `{"lastSeenVersion": "X.Y.Z"}`: the release whose notes were last dismissed |
 | `.localstorage-imported` | `models::session::import_local_storage` at startup | marker: the one-time localStorage import ran |
 
 `BOA_CONFIG_DIR=<dir>` replaces the config dir for the whole app (backend and
 models). **Every dev run, screenshot and test must use it**; the default is the
 user's real `~/Library/Application Support/dev.boa.desktop/`.
+
+### What's new after an update
+
+`models::whats_new` + `views::whats_new`: at launch (release builds, from
+`app::run`) a non-modal card at the bottom left lists the `CHANGELOG.md`
+sections (embedded by `boa_core::state::whats_new::CHANGELOG`) since the
+version in `whats-new.json`, newest first. A fresh install (no file and no
+`connections.json` / `prefs.json` / `session.json`) records the version
+silently; a config dir from before the file existed shows the running
+version's notes; the same version or a downgrade shows nothing. × / "Got it"
+record the version; Help → What's New and the ⌘K palette reopen it. The card
+never takes the focus.
 
 ### Actions and keys
 
@@ -113,7 +126,8 @@ when bumping it (it refuses to hook a delegate that already answers).
 
 - `dev-hooks`: env-driven hooks (`BOA_GRID_*` in grid/dev.rs, `BOA_EDITOR_TEXT` /
   `BOA_EDITOR_TYPE`, `BOA_DEV_PANELS` / `BOA_DEV_SETTINGS` / `BOA_DEV_TOAST` /
-  `BOA_DEV_ABOUT` in views/dev.rs). Off by default: release builds read none of them.
+  `BOA_DEV_ABOUT` in views/dev.rs, `BOA_DEV_WHATS_NEW=<version>|open|1` in
+  models/whats_new.rs). Off by default: release builds read none of them.
 - `screenshot` (implies `dev-hooks`): `BOA_SCREENSHOT=/abs/out.png` renders the main
   window to a PNG and quits.
 - `BOA_DEV_INPUT=/abs/commands.txt` (`dev-hooks`, `views/dev_input.rs` over

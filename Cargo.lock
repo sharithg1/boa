@@ -707,6 +707,7 @@ dependencies = [
  "boa-core",
  "chrono",
  "futures",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",

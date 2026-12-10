@@ -12,6 +12,12 @@ New shows it again).
 - A release can't be cut without a section for its version
   (`scripts/check-changelog.sh`).
 
+## Unreleased
+
+### New
+
+- Click the top-left corner of a result to select all of its rows (the loaded page, as ⌘A does), then copy them with ⌘C.
+
 ## 0.11.0 - 2026-12-08
 
 ### New

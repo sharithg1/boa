@@ -276,6 +276,23 @@ impl ResultGrid {
         }
     }
 
+    /// The header's top-left corner, as DataGrip's: ⌘A, starting from the
+    /// first cell when none is active yet (⌘A alone needs one).
+    pub(super) fn corner_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_edit(true, None, false, window, cx);
+        window.focus(&self.focus_handle, cx);
+        window.prevent_default();
+        self.drag = None;
+        if let Some(page) = &mut self.page
+            && page.row_count() > 0
+            && page.col_count() > 0
+            && page.selection.active().is_none()
+        {
+            page.selection.focus_cell(Cell::new(0, 0), false);
+        }
+        self.select_all(cx);
+    }
+
     fn copy_target(&self) -> CopyTarget<'_> {
         match &self.table {
             Some(t) => CopyTarget {

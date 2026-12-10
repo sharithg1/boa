@@ -327,6 +327,30 @@ fn keyboard_selection_cmd_a_and_esc(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn corner_click_selects_every_row_for_cmd_c(cx: &mut TestAppContext) {
+    let mut h = Harness::open(cx, 20, read_only());
+    let corner = h.grid.update(&mut h.cx, |grid, _| {
+        let (bounds, _) = grid.scroll_state();
+        point(
+            bounds.origin.x + px(10.),
+            bounds.origin.y - px(HEADER_HEIGHT / 2.),
+        )
+    });
+    h.cx.simulate_click(corner, Modifiers::none());
+    h.page(|page| {
+        let r = page.selection.region(20, 4).unwrap();
+        assert_eq!(r.rows, RegionRows::Span(0..20));
+        assert_eq!(r.cols, 0..4);
+    });
+    assert_eq!(h.clipboard(), "", "the click only selects");
+    h.keys("cmd-c");
+    let text = h.clipboard();
+    assert_eq!(text.lines().count(), 20 + 6, "multi-line notes are quoted");
+    assert!(text.starts_with("0\tname 0\t\"{\"\"n\"\": 0,"), "{text:?}");
+    assert_eq!(h.last_toast().as_deref(), Some("Copied 20 rows"));
+}
+
+#[gpui::test]
 fn row_numbers_pick_rows(cx: &mut TestAppContext) {
     let mut h = Harness::open(cx, 20, read_only());
     let r2 = h.row_number_at(2);

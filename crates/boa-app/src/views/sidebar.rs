@@ -560,18 +560,10 @@ impl Sidebar {
             NodeKind::Connection(conn) => {
                 let connected = conn.connected();
                 let id = conn.id.clone();
-                let mut menu = if connected {
+                let mut menu = menu;
+                if !connected {
                     let id = id.clone();
-                    menu.item(
-                        item("Disconnect", IconName::Unplug).on_click(move |_, _, cx| {
-                            if let Some(s) = AppState::try_global(cx).cloned() {
-                                s.connections.update(cx, |c, cx| c.disconnect(&id, cx));
-                            }
-                        }),
-                    )
-                } else {
-                    let id = id.clone();
-                    menu.item(
+                    menu = menu.item(
                         item("Connect", IconName::Plug)
                             .disabled(matches!(conn.state, ConnState::Connecting))
                             .on_click(move |_, _, cx| {
@@ -579,8 +571,20 @@ impl Sidebar {
                                     s.connections.update(cx, |c, cx| c.connect(&id, cx));
                                 }
                             }),
-                    )
-                };
+                    );
+                }
+                // A failed or reconnecting connection is still wanted (retried,
+                // restored at launch): Disconnect is how it stops.
+                if conn.state.can_disconnect() {
+                    let id = id.clone();
+                    menu = menu.item(item("Disconnect", IconName::Unplug).on_click(
+                        move |_, _, cx| {
+                            if let Some(s) = AppState::try_global(cx).cloned() {
+                                s.connections.update(cx, |c, cx| c.disconnect(&id, cx));
+                            }
+                        },
+                    ));
+                }
                 let first_db = conn
                     .databases()
                     .iter()

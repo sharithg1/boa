@@ -19,6 +19,7 @@ use boa_core::state::session::{self as core, db_key, parse_session, table_key};
 use gpui::{Entity, TestAppContext};
 
 use super::*;
+use crate::models::catalogs::DbKey;
 use crate::models::connections::{ApiFuture, ConnApi, ConnState};
 use crate::models::layout::PanelKind;
 use crate::models::workspaces::{TabKind, Workspaces};
@@ -413,6 +414,38 @@ fn saved_session(active: Option<&str>, wanted: Option<&[&str]>) -> String {
         format!(r#","wanted":{{{}}}"#, body.join(","))
     });
     format!(r#"{{"active":{active},"workspaces":{{}},"mru":[],"seen":{{}}{wanted}}}"#)
+}
+
+#[gpui::test]
+fn a_selection_the_connection_no_longer_shows_falls_back_to_its_database(cx: &mut TestAppContext) {
+    // Saved on `postgres`, then the connection was edited to `app`.
+    let dir = TempDir::new("session-fallback");
+    save_connections(dir.path(), &["c1"]);
+    let raw = serde_json::json!({
+        "active": { "connectionId": "c1", "database": "postgres" },
+        "workspaces": {
+            db_key("c1", "postgres"): {
+                "tabs": [{ "id": "q2", "kind": "query", "title": "console_1", "sql": "select 1" }],
+                "activeTab": "q2"
+            }
+        },
+        "wanted": { "c1": true }
+    })
+    .to_string();
+    let _api = launch_with(cx, dir.path(), &raw);
+    let s = state(cx);
+    cx.read(|cx| {
+        let w = s.workspaces.read(cx);
+        assert_eq!(w.active, Some(DbKey::new("c1", "app")));
+        // The old database's tabs are kept.
+        assert_eq!(
+            w.workspace(&DbKey::new("c1", "postgres"))
+                .unwrap()
+                .tabs
+                .len(),
+            1
+        );
+    });
 }
 
 #[gpui::test]

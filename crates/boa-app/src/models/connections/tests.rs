@@ -934,7 +934,8 @@ fn saving_adds_or_updates_and_an_open_connection_reconnects(cx: &mut TestAppCont
     );
     assert!(env.events.borrow().contains(&ConnectionsEvent::Saved {
         id: "c2".into(),
-        created: true
+        created: true,
+        database_changed: false,
     }));
     assert_eq!(env.api.connect_calls(), 0);
     // The open one, edited without a new password: keeps the stored one, reconnects.
@@ -950,6 +951,11 @@ fn saving_adds_or_updates_and_an_open_connection_reconnects(cx: &mut TestAppCont
     assert!(c1.has_password);
     assert!(c1.config.read_only);
     assert_eq!(c1.config.name, "Local (edited)");
+    assert!(env.events.borrow().contains(&ConnectionsEvent::Saved {
+        id: "c1".into(),
+        created: false,
+        database_changed: false,
+    }));
     assert_eq!(env.api.0.borrow().connect_passwords, [None]);
     assert_eq!(env.state(cx), "connected");
     // Not saving the password forgets it.
@@ -962,6 +968,17 @@ fn saving_adds_or_updates_and_an_open_connection_reconnects(cx: &mut TestAppCont
         !env.conns
             .read_with(cx, |c, _| c.get("c2").unwrap().has_password)
     );
+    // Naming another database says so.
+    let mut moved = config("c2", "New");
+    moved.database = "other".into();
+    let done = env.conns.update(cx, |c, cx| c.save(moved, None, false, cx));
+    let _done = track(cx, done);
+    cx.run_until_parked();
+    assert!(env.events.borrow().contains(&ConnectionsEvent::Saved {
+        id: "c2".into(),
+        created: false,
+        database_changed: true,
+    }));
 }
 
 #[gpui::test]
@@ -1357,4 +1374,20 @@ fn refresh_re_reads_the_databases_created_since_the_connect(cx: &mut TestAppCont
     env.conns.update(cx, |c, cx| c.refresh_databases("c1", cx));
     cx.run_until_parked();
     assert_eq!(env.api.0.borrow().database_lists, 2);
+}
+
+#[test]
+fn disconnect_is_offered_for_failed_and_reconnecting_connections() {
+    let connected = ConnState::Connected {
+        server_version: "PostgreSQL 17".into(),
+        databases: Vec::new(),
+    };
+    let failed = ConnState::Failed {
+        message: "timed out".into(),
+    };
+    assert!(connected.can_disconnect());
+    assert!(failed.can_disconnect());
+    assert!(ConnState::Reconnecting { attempt: 2 }.can_disconnect());
+    assert!(!ConnState::Connecting.can_disconnect());
+    assert!(!ConnState::Disconnected.can_disconnect());
 }

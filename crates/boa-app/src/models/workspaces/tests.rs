@@ -515,3 +515,59 @@ fn deleting_a_connection_closes_its_tabs(cx: &mut TestAppContext) {
         assert_eq!(w.workspace(&other).map(|w| w.tabs.len()), Some(1));
     });
 }
+
+#[gpui::test]
+fn editing_a_connections_database_moves_the_selection_off_one_it_no_longer_shows(
+    cx: &mut TestAppContext,
+) {
+    use crate::models::connections::ConnectionsEvent;
+    let (_dir, ws, _) = setup(cx);
+    let old = cx.update(|cx| fake_connection(cx, "edited", &["postgres", "app"]));
+    ws.update(cx, |w, cx| w.select_database(old.clone(), cx));
+    let save = |database: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let conns = AppState::global(cx).connections.clone();
+            conns.update(cx, |c, cx| {
+                let saved = c
+                    .saved
+                    .iter_mut()
+                    .find(|s| s.config.id == "edited")
+                    .unwrap();
+                let database_changed = saved.config.database != database;
+                saved.config.database = database.into();
+                cx.emit(ConnectionsEvent::Saved {
+                    id: "edited".into(),
+                    created: false,
+                    database_changed,
+                });
+            });
+        });
+    };
+    let active = |cx: &mut TestAppContext| ws.read_with(cx, |w, _| w.active.clone());
+    // Saving never connects: the connection stays down.
+    cx.update(|cx| {
+        let conns = AppState::global(cx).connections.clone();
+        conns.update(cx, |c, _| {
+            c.state.insert("edited".into(), ConnState::Disconnected);
+        });
+    });
+    // An edit that keeps the database (a rename, a colour) moves nothing.
+    save("postgres", cx);
+    assert_eq!(active(cx), Some(old.clone()));
+    save("app", cx);
+    assert_eq!(active(cx), Some(DbKey::new("edited", "app")));
+    let state = cx.update(|cx| AppState::global(cx).connections.read(cx).state_of("edited"));
+    assert_eq!(state, ConnState::Disconnected);
+    // Every database shown: the selection stays where it is.
+    cx.update(|cx| {
+        let prefs = AppState::global(cx).prefs.clone();
+        prefs.update(cx, |p, cx| {
+            p.update(cx, |p| {
+                p.scopes.insert("edited".into(), Scope::All);
+            })
+        });
+    });
+    ws.update(cx, |w, _| w.active = Some(old.clone()));
+    save("analytics", cx);
+    assert_eq!(active(cx), Some(old));
+}

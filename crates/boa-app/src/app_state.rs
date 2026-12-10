@@ -102,12 +102,21 @@ impl AppState {
             .transactions
             .update(cx, |t, cx| t.watch(&connections, cx));
         // A deleted connection takes its tabs with it (store.ts
-        // `deleteConnection`; Catalogs drops its catalogs by itself).
+        // `deleteConnection`; Catalogs drops its catalogs by itself). An
+        // edited one moves the selection off a database it no longer shows.
         let workspaces = state.workspaces.clone();
-        cx.subscribe(&state.connections, move |_, event, cx| {
-            if let ConnectionsEvent::Deleted { id } = event {
+        cx.subscribe(&state.connections, move |_, event, cx| match event {
+            ConnectionsEvent::Deleted { id } => {
                 workspaces.update(cx, |w, cx| w.forget_connection(id, cx));
             }
+            ConnectionsEvent::Saved {
+                id,
+                database_changed: true,
+                ..
+            } => {
+                workspaces.update(cx, |w, cx| w.follow_connection_database(id, cx));
+            }
+            _ => {}
         })
         .detach();
         // The last session (tabs, SQL, filters, panels), before any window.

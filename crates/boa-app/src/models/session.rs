@@ -37,7 +37,6 @@ use boa_core::state::local_storage::{self, ImportReport};
 use boa_core::state::session::{self as core, connections_to_restore};
 use gpui::{App, Context, Subscription, Task};
 
-use super::catalogs::DbKey;
 use super::layout::SavedPanels;
 use crate::app_state::{self, AppState};
 
@@ -184,16 +183,15 @@ impl Session {
         if ids.is_empty() {
             return;
         }
-        let active = session.active.clone();
+        let active = state.workspaces.read(cx).active.clone();
         let selected = active.as_ref().map(|a| a.connection_id.as_str());
         let task = state
             .connections
             .update(cx, |c, cx| c.restore(ids, selected, cx));
-        if let (Some(task), Some(active)) = (task, active) {
+        if let (Some(task), Some(key)) = (task, active) {
             let catalogs = state.catalogs.clone();
             self.reconnect = Some(cx.spawn(async move |_, cx| {
                 if task.await {
-                    let key = DbKey::new(active.connection_id, active.database);
                     catalogs.update(cx, |c, cx| c.load(key, false, cx));
                 }
             }));

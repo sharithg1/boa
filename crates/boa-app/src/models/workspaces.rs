@@ -11,13 +11,13 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
+use std::slice;
 
 use boa_core::state::history::OutputEntry;
-use boa_core::state::prefs::Scope;
-use boa_core::state::session::{self as core_session, ScopeSel, shown_databases};
+use boa_core::state::session as core_session;
 use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription};
 
-use super::catalogs::DbKey;
+use super::catalogs::{DbKey, picked_databases};
 use super::connections::ConnState;
 use super::console::Console;
 use super::table_tab::TableTab;
@@ -497,6 +497,22 @@ impl Workspaces {
         cx.notify();
     }
 
+    /// After `id` was edited: when the selected database is that connection's
+    /// and it no longer shows it, selects the database now set on it.
+    pub fn follow_connection_database(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(active) = self.active.clone().filter(|a| a.connection_id == id) else {
+            return;
+        };
+        // No connect from a save: the save reconnects an open connection,
+        // whose catalogs then reload.
+        let key = shown_or_own_database(active.clone(), cx);
+        if key != active {
+            self.workspaces.entry(key.clone()).or_default();
+            self.active = Some(key);
+            cx.notify();
+        }
+    }
+
     /// Drops a deleted connection's workspaces (store.ts `deleteConnection`):
     /// their tabs go (running statements cancelled), and the selection when
     /// it was one of its databases. Wired to `ConnectionsEvent::Deleted` in
@@ -791,13 +807,36 @@ impl Workspaces {
                 .as_ref()
                 .and_then(|id| ws.tab(id).map(|t| t.id.clone()));
         }
-        self.active = session.active.as_ref().map(|a| DbKey {
-            connection_id: a.connection_id.clone(),
-            database: a.database.clone(),
+        self.active = session.active.as_ref().map(|a| {
+            shown_or_own_database(DbKey::new(a.connection_id.clone(), a.database.clone()), cx)
         });
         self.mru = session.mru.clone();
         self.seen = session.seen.iter().map(|(k, v)| (k.clone(), *v)).collect();
         cx.notify();
+    }
+}
+
+/// `key` if its connection still shows its database, else the connection's
+/// own database (the one set on it): at launch and after an edit.
+fn shown_or_own_database(key: DbKey, cx: &App) -> DbKey {
+    let Some(state) = AppState::try_global(cx) else {
+        return key;
+    };
+    let Some(saved) = state.connections.read(cx).get(&key.connection_id) else {
+        return key;
+    };
+    let own = saved.config.default_database();
+    let prefs = state.prefs.read(cx).get();
+    let shown = picked_databases(
+        prefs,
+        &key.connection_id,
+        &own,
+        slice::from_ref(&key.database),
+    );
+    if shown.is_empty() {
+        DbKey::new(key.connection_id, own)
+    } else {
+        key
     }
 }
 
@@ -832,11 +871,7 @@ pub fn all_databases(cx: &App) -> Vec<DbKey> {
         .flat_map(|c| {
             let id = &c.config.id;
             let names = conns.databases(id);
-            let pick = prefs.scopes.get(id).map(|s| match s {
-                Scope::All => ScopeSel::All,
-                Scope::Some(v) => ScopeSel::Names(v),
-            });
-            shown_databases(pick, &c.config.default_database(), &names)
+            picked_databases(prefs, id, &c.config.default_database(), &names)
                 .into_iter()
                 .map(|d| DbKey {
                     connection_id: id.clone(),

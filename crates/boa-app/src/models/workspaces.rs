@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
+use std::time::Instant;
 
 use boa_core::state::history::OutputEntry;
 use boa_core::state::prefs::Scope;
@@ -161,7 +162,28 @@ pub struct Workspaces {
     next_output_id: u64,
     close_guard: Option<CloseGuard>,
     tab_subscriptions: HashMap<TabId, Subscription>,
+    /// The tab added last and when: the title bar slides it in.
+    pub opened: Option<(TabId, Instant)>,
+    /// Tabs closed in the last moment, oldest first: the title bar shrinks
+    /// each away where it was.
+    pub closed: Vec<ClosedTab>,
 }
+
+/// A tab just closed, as the title bar draws it while it shrinks away.
+#[derive(Debug, Clone)]
+pub struct ClosedTab {
+    pub key: DbKey,
+    pub id: TabId,
+    pub kind: TabKind,
+    /// Its index in the strip before it closed.
+    pub index: usize,
+    pub was_active: bool,
+    pub at: Instant,
+}
+
+/// How long [`Workspaces::closed`] keeps a closed tab (more than the title
+/// bar's animation needs).
+pub const CLOSED_TAB_TTL: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl fmt::Debug for Workspaces {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -188,6 +210,8 @@ impl Default for Workspaces {
             next_output_id: 1,
             close_guard: None,
             tab_subscriptions: HashMap::new(),
+            opened: None,
+            closed: Vec::new(),
         }
     }
 }
@@ -392,6 +416,7 @@ impl Workspaces {
     fn add_tab(&mut self, key: &DbKey, tab: Tab, replace: Option<usize>, cx: &mut Context<Self>) {
         self.watch_tab(&tab.id, &tab.content, cx);
         let id = tab.id.clone();
+        self.opened = Some((id.clone(), Instant::now()));
         let ws = self.workspaces.entry(key.clone()).or_default();
         match replace {
             Some(i) if i < ws.tabs.len() => {
@@ -481,7 +506,8 @@ impl Workspaces {
         };
         let Some(i) = ws.index_of(&tab) else { return };
         let removed = ws.tabs.remove(i);
-        if ws.active_tab.as_ref() == Some(&tab) {
+        let was_active = ws.active_tab.as_ref() == Some(&tab);
+        if was_active {
             ws.active_tab = ws
                 .tabs
                 .get(i.min(ws.tabs.len().saturating_sub(1)))
@@ -494,6 +520,15 @@ impl Workspaces {
         if let TabContent::Console(console) = &removed.content {
             console.update(cx, |c, cx| c.cancel(cx));
         }
+        self.closed.retain(|c| c.at.elapsed() < CLOSED_TAB_TTL);
+        self.closed.push(ClosedTab {
+            key,
+            id: tab,
+            kind: removed.kind,
+            index: i,
+            was_active,
+            at: Instant::now(),
+        });
         cx.notify();
     }
 

@@ -241,6 +241,9 @@ enum Hit {
 /// The result grid.
 pub struct ResultGrid {
     focus_handle: FocusHandle,
+    /// Taken by a press in the error's selectable text (so ⌘C copies it,
+    /// not cells).
+    error_focus: FocusHandle,
     page: Option<Page>,
     /// The statement of the content shown (or of the dev hook's, while it loads).
     last_sql: Option<String>,
@@ -285,6 +288,7 @@ impl ResultGrid {
         bind_keys(cx);
         let mut grid = Self {
             focus_handle: cx.focus_handle(),
+            error_focus: cx.focus_handle(),
             page: None,
             last_sql: None,
             running: false,

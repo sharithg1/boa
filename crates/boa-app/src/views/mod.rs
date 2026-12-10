@@ -42,6 +42,7 @@ pub mod right_panel;
 pub mod root;
 pub mod run_progress;
 pub mod scope_picker;
+pub mod selectable;
 pub mod settings;
 pub mod sidebar;
 pub mod statement_chooser;

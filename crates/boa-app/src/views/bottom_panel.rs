@@ -15,8 +15,8 @@ use std::collections::HashSet;
 use boa_core::state::history::{OutputEntry, duration, outcome_label, sql_preview, to_record};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Entity, EntityId, FontWeight, MouseButton, ScrollHandle, SharedString,
-    Subscription, Window, div, px,
+    App, Context, Entity, EntityId, FocusHandle, FontWeight, MouseButton, ScrollHandle,
+    SharedString, Subscription, Window, div, px,
 };
 use gpui_component::Sizable as _;
 use gpui_component::spinner::Spinner;
@@ -25,8 +25,9 @@ use super::ActiveDb;
 use super::chrome::{IconName, icon, icon_button};
 use super::csv_export::{MenuSource, export_menu};
 use super::pager::{PagerState, pager};
-use super::query_history::{copy_sql, sql_text};
+use super::query_history::{copy_sql, sql_runs, sql_text};
 use super::run_progress::run_bar;
+use super::selectable::{copy_text, error_text, focus_on_press, selectable};
 use crate::app_state::AppState;
 use crate::grid::{GridContent, GridEvent, ResultGrid};
 use crate::models::console::Console;
@@ -60,6 +61,8 @@ pub struct BottomPanel {
     log_len: usize,
     /// Output log lines unfolded to their whole statement (entry ids).
     expanded: HashSet<u64>,
+    /// Taken by a press in the log (so ⌘C copies its selected text).
+    log_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -93,6 +96,7 @@ impl BottomPanel {
             log_scroll: ScrollHandle::new(),
             log_len: 0,
             expanded: HashSet::new(),
+            log_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
         this.sync(cx);
@@ -210,7 +214,8 @@ impl BottomPanel {
     /// The Output log: one compact line per run (status, time, the
     /// statement's first line or the error, rows · duration); a click
     /// unfolds the whole statement, the server's detail and the error
-    /// position.
+    /// position (selectable, with buttons to copy the statement and the
+    /// error).
     fn render_log(&self, lines: &[OutputLine], cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = cx.palette().clone();
         if lines.is_empty() {
@@ -300,16 +305,21 @@ impl BottomPanel {
                 );
             let details = open.then(|| {
                 let sql = h.sql.clone();
+                let sel = p.selection;
+                let error = h
+                    .error
+                    .as_deref()
+                    .map(|e| error_text(e, h.detail.as_deref(), line.excerpt.as_ref()));
                 let source = match &h.source {
                     Some(s) => format!("{s} · {}", h.database),
                     None => h.database.clone(),
                 };
-                let mono_line = |text: String, color| {
+                let mono_line = |key: &'static str, text: String, color| {
                     div()
                         .font_family(theme::MONO_FONT)
                         .text_size(theme::text::XS)
                         .text_color(color)
-                        .child(text)
+                        .child(selectable((key, id as usize), text, sel))
                 };
                 div()
                     .flex()
@@ -330,48 +340,52 @@ impl BottomPanel {
                             .text_color(p.faint)
                             .child(div().min_w_0().truncate().child(source))
                             .child(div().flex_1())
-                            .when(!sql.trim().is_empty(), |d| {
-                                d.child(
-                                    icon_button(
-                                        ("output-copy", id as usize),
-                                        IconName::Copy,
-                                        12.,
-                                        "Copy statement",
-                                        cx,
-                                    )
-                                    .on_click(move |_, _, cx| copy_sql(&sql, cx)),
-                                )
-                            }),
+                            .children(output_copy_button(id, sql, error, cx)),
                     )
                     .when(!h.sql.trim().is_empty(), |d| {
+                        let (text, runs) = sql_runs(h.sql.trim(), "", &p);
                         d.child(
                             div()
                                 .font_family(theme::MONO_FONT)
                                 .text_size(theme::text::XS)
                                 .line_height(theme::text::XS_LINE)
                                 .text_color(p.body)
-                                .child(sql_text(h.sql.trim(), "", &p)),
+                                .child(
+                                    selectable(("output-sql", id as usize), text, sel)
+                                        .highlights(runs),
+                                ),
                         )
                     })
                     .when(error_overflows(h), |d| {
-                        d.child(mono_line(output_outcome(h), p.status_err_text))
+                        d.child(mono_line(
+                            "output-error",
+                            output_outcome(h),
+                            p.status_err_text,
+                        ))
                     })
                     .when_some(h.detail.clone(), |d, detail| {
-                        d.child(mono_line(detail, p.status_err_text.opacity(0.8)))
+                        d.child(mono_line(
+                            "output-detail",
+                            detail,
+                            p.status_err_text.opacity(0.8),
+                        ))
                     })
                     .when_some(line.excerpt.clone(), |d, (text, caret)| {
                         d.child(
                             div()
                                 .whitespace_nowrap()
-                                .child(mono_line(text, p.status_err_text.opacity(0.8)))
-                                .child(mono_line(caret, p.status_err_text)),
+                                .child(mono_line(
+                                    "output-excerpt",
+                                    text,
+                                    p.status_err_text.opacity(0.8),
+                                ))
+                                .child(mono_line("output-caret", caret, p.status_err_text)),
                         )
                     })
             });
             div().flex().flex_col().child(summary).children(details)
         });
-        div()
-            .id("output-log")
+        focus_on_press(div().id("output-log"), &self.log_focus)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -382,6 +396,40 @@ impl BottomPanel {
             .children(rows)
             .into_any_element()
     }
+}
+
+/// The copy button of an unfolded Output log line: the statement, or for a
+/// failed one the statement and its error (what a bug report needs).
+fn output_copy_button(
+    id: u64,
+    sql: String,
+    error: Option<String>,
+    cx: &App,
+) -> Option<gpui::Stateful<gpui::Div>> {
+    let sql = sql.trim().to_owned();
+    let (label, text, toast) = match error {
+        Some(error) if sql.is_empty() => ("Copy error", error, "Error copied"),
+        Some(error) => (
+            "Copy statement and error",
+            format!("{sql}\n\n{error}"),
+            "Statement and error copied",
+        ),
+        None if sql.is_empty() => return None,
+        None => {
+            let button = icon_button(
+                ("output-copy", id as usize),
+                IconName::Copy,
+                12.,
+                "Copy statement",
+                cx,
+            );
+            return Some(button.on_click(move |_, _, cx| copy_sql(&sql, cx)));
+        }
+    };
+    Some(
+        icon_button(("output-copy", id as usize), IconName::Copy, 12., label, cx)
+            .on_click(move |_, _, cx| copy_text(text.clone(), toast, cx)),
+    )
 }
 
 /// Height of a collapsed Output log line.

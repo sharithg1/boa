@@ -325,6 +325,21 @@ impl ResultGrid {
         }
     }
 
+    /// ⌘C while the error shown in place of the rows has the focus (a press
+    /// in its text): copies the text selected in it, not cells. False when
+    /// the error doesn't have the focus.
+    pub(super) fn copy_error_text(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.error_focus.is_focused(window) {
+            return false;
+        }
+        let text = gpui_base::TextSelection::selected_text(window, cx);
+        let text = text.trim();
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        }
+        true
+    }
+
     pub(super) fn copy_as(&mut self, action: &CopyAs, _: &mut Window, cx: &mut Context<Self>) {
         self.copy(Some(action.0), cx);
     }

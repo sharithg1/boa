@@ -90,6 +90,16 @@ fn encode_uri_component(s: &str) -> String {
     out
 }
 
+/// Puts closed tabs' ghosts (oldest first, each with its index when it
+/// closed) back among the live tabs. Newest first: each index counts the
+/// strip as it was when that tab closed, which still held the tabs closed
+/// after it.
+fn insert_ghosts<T>(items: &mut Vec<T>, ghosts: Vec<(usize, T)>) {
+    for (at, ghost) in ghosts.into_iter().rev() {
+        items.insert(at.min(items.len()), ghost);
+    }
+}
+
 /// A closed tab's ghost: its icon and label, narrowing from the pill's last
 /// width (`width`) to nothing and fading out; the negative margin takes back
 /// the strip's gap as it goes.
@@ -435,15 +445,24 @@ impl TitleBar {
         });
         // The pills, with the closed tabs' ghosts back at their old places;
         // `order` names each child's tab (None: a ghost).
-        let mut children: Vec<AnyElement> = strip.collect();
-        let mut order: Vec<Option<SharedString>> =
-            tabs.tabs.iter().map(|t| Some(t.id.clone())).collect();
-        for c in &closed {
-            let at = c.index.min(children.len());
-            let width = self.tab_widths.borrow().get(&c.id).copied();
-            children.insert(at, closing_tab(c, width, kind_icon(&c.kind), &p));
-            order.insert(at, None);
-        }
+        let mut children: Vec<(Option<SharedString>, AnyElement)> = tabs
+            .tabs
+            .iter()
+            .map(|t| Some(t.id.clone()))
+            .zip(strip)
+            .collect();
+        let ghosts = closed
+            .iter()
+            .map(|c| {
+                let width = self.tab_widths.borrow().get(&c.id).copied();
+                (
+                    c.index,
+                    (None, closing_tab(c, width, kind_icon(&c.kind), &p)),
+                )
+            })
+            .collect();
+        insert_ghosts(&mut children, ghosts);
+        let (order, children): (Vec<_>, Vec<_>) = children.into_iter().unzip();
         if let Some(i) = tabs
             .active_tab
             .as_ref()
@@ -652,6 +671,18 @@ impl Render for TitleBar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closed_tab_ghosts_go_back_where_they_were() {
+        // [A, B, C, D]: A closes (index 0), then C (index 1 of [B, C, D]).
+        let mut strip = vec!["B", "D"];
+        insert_ghosts(&mut strip, vec![(0, "A"), (1, "C")]);
+        assert_eq!(strip, ["A", "B", "C", "D"]);
+        // The last tab, then the one before it.
+        let mut strip = vec!["A", "B"];
+        insert_ghosts(&mut strip, vec![(3, "D"), (2, "C")]);
+        assert_eq!(strip, ["A", "B", "C", "D"]);
+    }
 
     #[test]
     fn connection_urls_like_store_ts() {

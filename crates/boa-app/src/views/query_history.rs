@@ -17,6 +17,7 @@
 //!
 //! [`History`]: crate::models::history::History
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -328,6 +329,9 @@ pub struct QueryHistoryView {
     shown: Vec<HistoryItem>,
     /// Rows a PgUp / PgDn moves (from the list's height at the last render).
     page: usize,
+    /// Set by a press in the error's selectable text, for the dialog to let
+    /// that press through to the window's text selection.
+    text_press: Rc<Cell<bool>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -379,6 +383,7 @@ impl QueryHistoryView {
             items: Vec::new(),
             shown: Vec::new(),
             page: page_step(480.),
+            text_press: Rc::default(),
             _subscriptions: subscriptions,
         };
         this.reload(cx);
@@ -960,9 +965,13 @@ impl QueryHistoryView {
                     ),
             );
         let sel = p.selection;
+        let text_press = self.text_press.clone();
         let error = r.entry.error.clone().map(|error| {
             div()
                 .id("history-error")
+                .debug_selector(|| "history-error".into())
+                // Runs before the dialog's own handler (bubbling inner first).
+                .on_mouse_down(MouseButton::Left, move |_, _, _| text_press.set(true))
                 .flex_none()
                 .max_h(gpui::relative(0.4))
                 .overflow_y_scroll()
@@ -1108,10 +1117,18 @@ impl Render for QueryHistoryView {
             .border_color(p.border)
             .bg(p.popover)
             .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                // Clicks inside keep the search field focused.
-                window.prevent_default();
-                cx.stop_propagation();
+            .on_mouse_down(MouseButton::Left, {
+                let text_press = self.text_press.clone();
+                move |_, window, cx| {
+                    // Clicks inside keep the search field focused. A press in
+                    // the error's text goes on to the window's text selection
+                    // (which listens at the root), so it can be selected and
+                    // ⌘C copies it; the scrim behind is occluded either way.
+                    window.prevent_default();
+                    if !text_press.replace(false) {
+                        cx.stop_propagation();
+                    }
+                }
             })
             .child(self.render_header(&p, cx))
             .child(

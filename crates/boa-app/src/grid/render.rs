@@ -717,11 +717,12 @@ impl ResultGrid {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(div().text_color(p.status_err_text).child(selectable(
-                "grid-error-message",
-                error.message.clone(),
-                sel,
-            )))
+            .child(
+                div()
+                    .debug_selector(|| "grid-error-message".into())
+                    .text_color(p.status_err_text)
+                    .child(selectable("grid-error-message", error.message.clone(), sel)),
+            )
             .when_some(error.detail.clone(), |d, detail| {
                 d.children(
                     detail
@@ -880,7 +881,11 @@ impl Render for ResultGrid {
                 this.move_active(n, 0, false, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| this.select_all(cx)))
-            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(None, cx)))
+            .on_action(cx.listener(|this, _: &Copy, window, cx| {
+                if !this.copy_error_text(window, cx) {
+                    this.copy(None, cx)
+                }
+            }))
             .on_action(cx.listener(Self::copy_as))
             // Edit → Select All / Copy in the menu bar dispatch the input
             // actions; in the grid they mean the grid's own.
@@ -890,7 +895,11 @@ impl Render for ResultGrid {
                 }),
             )
             .on_action(
-                cx.listener(|this, _: &gpui_component::input::Copy, _, cx| this.copy(None, cx)),
+                cx.listener(|this, _: &gpui_component::input::Copy, window, cx| {
+                    if !this.copy_error_text(window, cx) {
+                        this.copy(None, cx)
+                    }
+                }),
             )
             .on_action(cx.listener(|this, _: &Collapse, window, cx| this.collapse(window, cx)))
             .on_action(cx.listener(|this, _: &Edit, window, cx| this.edit_active(window, cx)))

@@ -92,6 +92,25 @@ fn open(vcx: &mut VisualTestContext, edit: Option<&str>) -> Entity<ConnectionDia
     view
 }
 
+/// A new data source past step 1 (PostgreSQL, the default type).
+fn open_form(vcx: &mut VisualTestContext) -> Entity<ConnectionDialog> {
+    let view = open(vcx, None);
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.continue_to_form(window, cx)));
+    vcx.run_until_parked();
+    view
+}
+
+fn focused(vcx: &mut VisualTestContext, input: impl Fn(&App) -> Entity<InputState>) -> bool {
+    vcx.update(|window, cx| input(cx).read(cx).focus_handle(cx).is_focused(window))
+}
+
+/// Draws a frame, so the inputs shown since the last one take typing.
+fn draw(vcx: &mut VisualTestContext) {
+    vcx.run_until_parked();
+    vcx.update(|window, cx| window.draw(cx).clear(cx));
+    vcx.run_until_parked();
+}
+
 fn value(vcx: &mut VisualTestContext, view: &Entity<ConnectionDialog>, field: Field) -> String {
     vcx.update(|_, cx| view.read(cx).input(field).read(cx).value().to_string())
 }
@@ -185,6 +204,24 @@ fn the_new_form_starts_blank_and_focuses_the_name(cx: &mut TestAppContext) {
     let mut vcx = init(cx, dir.path());
     let view = open(&mut vcx, None);
     assert!(has_dialog(&mut vcx));
+    // Step 1 first, with the search focused; Enter continues with PostgreSQL.
+    vcx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.step(), Step::Type);
+        assert_eq!(v.title(), "New data source");
+    });
+    assert!(focused(&mut vcx, |cx| view.read(cx).search_input().clone()));
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    assert!(
+        has_dialog(&mut vcx),
+        "Enter on step 1 keeps the dialog open"
+    );
+    vcx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.step(), Step::Form);
+        assert_eq!(v.title(), "New PostgreSQL data source");
+    });
     let cfg = vcx.update(|_, cx| view.read(cx).config().clone());
     assert_eq!(
         (
@@ -198,14 +235,10 @@ fn the_new_form_starts_blank_and_focuses_the_name(cx: &mut TestAppContext) {
     assert_eq!(cfg.ssl_mode, SslMode::Prefer);
     assert!(vcx.update(|_, cx| view.read(cx).save_password()));
     assert!(vcx.update(|_, cx| view.read(cx).valid()));
-    let name_focused = vcx.update(|window, cx| {
-        view.read(cx)
-            .input(Field::Name)
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window)
-    });
-    assert!(name_focused);
+    assert!(focused(&mut vcx, |cx| view
+        .read(cx)
+        .input(Field::Name)
+        .clone()));
     // The Name placeholder follows database@host.
     type_into(&mut vcx, &view, Field::Host, "db.example.com");
     let placeholder = vcx.update(|_, cx| view.read(cx).name_placeholder());
@@ -217,11 +250,23 @@ fn pasting_a_url_fills_the_fields(cx: &mut TestAppContext) {
     let dir = TempDir::new("url");
     let mut vcx = init(cx, dir.path());
     let view = open(&mut vcx, None);
-    // Typed for real into the focused URL field.
+    // Pasted for real (⌘V) into the focused URL field.
     let url_focus = vcx.update(|_, cx| view.read(cx).input(Field::Url).read(cx).focus_handle(cx));
     vcx.update(|window, cx| window.focus(&url_focus, cx));
-    vcx.simulate_input("postgresql://ann:p%40ss@db.example.com:6543/shop?sslmode=verify-ca");
+    draw(&mut vcx);
+    vcx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "postgresql://ann:p%40ss@db.example.com:6543/shop?sslmode=verify-ca".into(),
+        ))
+    });
+    vcx.simulate_keystrokes("cmd-v");
     vcx.run_until_parked();
+    // A paste skips ahead to the filled form.
+    assert_eq!(vcx.update(|_, cx| view.read(cx).step()), Step::Form);
+    assert!(focused(&mut vcx, |cx| view
+        .read(cx)
+        .input(Field::Name)
+        .clone()));
     let cfg = vcx.update(|_, cx| view.read(cx).config().clone());
     assert_eq!(cfg.host, "db.example.com");
     assert_eq!(cfg.port, 6543);
@@ -288,7 +333,7 @@ fn validation_disables_test_and_save(cx: &mut TestAppContext) {
 fn saving_writes_connections_json_with_the_password(cx: &mut TestAppContext) {
     let dir = TempDir::new("save");
     let mut vcx = init(cx, dir.path());
-    let view = open(&mut vcx, None);
+    let view = open_form(&mut vcx);
     type_into(&mut vcx, &view, Field::Host, "127.0.0.1");
     type_into(&mut vcx, &view, Field::Port, "1");
     type_into(&mut vcx, &view, Field::User, "ann");
@@ -343,7 +388,7 @@ fn saving_writes_connections_json_with_the_password(cx: &mut TestAppContext) {
 fn not_saving_the_password_leaves_it_out(cx: &mut TestAppContext) {
     let dir = TempDir::new("nosave");
     let mut vcx = init(cx, dir.path());
-    let view = open(&mut vcx, None);
+    let view = open_form(&mut vcx);
     type_into(&mut vcx, &view, Field::Host, "127.0.0.1");
     type_into(&mut vcx, &view, Field::Port, "1");
     type_into(&mut vcx, &view, Field::Password, "s3cret");
@@ -512,7 +557,7 @@ fn enter_saves_the_dialog_and_connects_from_the_prompt(cx: &mut TestAppContext) 
     let dir = TempDir::new("enter");
     seed(dir.path(), "c1", None);
     let mut vcx = init(cx, dir.path());
-    let view = open(&mut vcx, None);
+    let view = open_form(&mut vcx);
     type_into(&mut vcx, &view, Field::Host, "127.0.0.1");
     type_into(&mut vcx, &view, Field::Port, "1");
     type_into(&mut vcx, &view, Field::Database, "shop");
@@ -576,18 +621,26 @@ fn the_type_picker_switches_to_redis_and_saves_it(cx: &mut TestAppContext) {
         assert_eq!(v.config().ssl_mode, SslMode::Disable);
         assert!(v.valid());
         assert_eq!(v.name_placeholder(), "db0@localhost");
-        assert_eq!(v.title(), "New Redis data source");
+        assert_eq!(v.title(), "New data source");
     });
-    // A pasted postgres:// URL switches back.
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.continue_to_form(window, cx)));
+    vcx.update(|_, cx| assert_eq!(view.read(cx).title(), "New Redis data source"));
+    // Back, and a pasted postgres:// URL switches to PostgreSQL (and moves on).
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.back(window, cx)));
+    assert_eq!(vcx.update(|_, cx| view.read(cx).step()), Step::Type);
     type_into(&mut vcx, &view, Field::Url, "postgresql://ann@db:5433/shop");
     vcx.update(|_, cx| {
-        let c = view.read(cx).config();
+        let v = view.read(cx);
+        assert_eq!(v.step(), Step::Form);
+        let c = v.config();
         assert!(c.kind.is_postgres());
         assert_eq!((c.port, c.user.as_str()), (5433, "ann"));
     });
     // And a redis:// one to Redis again.
     // (A URL without a user keeps the typed one, as for PostgreSQL URLs.)
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.back(window, cx)));
     type_into(&mut vcx, &view, Field::Url, "redis://127.0.0.1:1/2");
+    assert_eq!(vcx.update(|_, cx| view.read(cx).step()), Step::Form);
     assert_eq!(value(&mut vcx, &view, Field::User), "ann");
     assert_eq!(value(&mut vcx, &view, Field::Database), "2");
     vcx.update(|window, cx| view.update(cx, |v, cx| v.submit(window, cx)));
@@ -607,7 +660,12 @@ fn the_type_picker_switches_to_snowflake_and_saves_it(cx: &mut TestAppContext) {
     let dir = TempDir::new("snowflake");
     let mut vcx = init(cx, dir.path());
     let view = open(&mut vcx, None);
-    vcx.update(|window, cx| view.update(cx, |v, cx| v.set_kind(DbKind::Snowflake, window, cx)));
+    vcx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.set_kind(DbKind::Snowflake, window, cx);
+            v.continue_to_form(window, cx);
+        })
+    });
     vcx.run_until_parked();
     // No host, port or database to keep from PostgreSQL; key pair by default.
     assert_eq!(value(&mut vcx, &view, Field::User), "");
@@ -677,4 +735,92 @@ fn the_type_picker_switches_to_snowflake_and_saves_it(cx: &mut TestAppContext) {
     assert_eq!(value(&mut vcx, &view, Field::SfWarehouse), "COMPUTE_WH");
     assert_eq!(value(&mut vcx, &view, Field::SfRole), "");
     vcx.update(|_, cx| assert!(view.read(cx).config().kind.is_snowflake()));
+}
+
+#[gpui::test]
+fn the_type_search_filters_and_picks_what_it_shows(cx: &mut TestAppContext) {
+    use boa_core::connections::DbKind;
+    assert_eq!(matching_kinds(""), DbKind::ALL.to_vec());
+    assert_eq!(matching_kinds(" SNOW "), vec![DbKind::Snowflake]);
+    assert_eq!(matching_kinds("pg"), vec![DbKind::Postgres]);
+    assert_eq!(matching_kinds("mysql"), Vec::<DbKind>::new());
+
+    let dir = TempDir::new("search");
+    let mut vcx = init(cx, dir.path());
+    let view = open(&mut vcx, None);
+    // Typing "red" leaves Redis, which gets picked; Enter goes on with it.
+    vcx.simulate_input("red");
+    vcx.run_until_parked();
+    vcx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.visible_kinds(cx), vec![DbKind::Redis]);
+        assert!(v.config().kind.is_redis());
+    });
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    vcx.update(|_, cx| assert_eq!(view.read(cx).title(), "New Redis data source"));
+    assert!(focused(&mut vcx, |cx| view
+        .read(cx)
+        .input(Field::Name)
+        .clone()));
+    // Back keeps the search and the form's values.
+    type_into(&mut vcx, &view, Field::Host, "cache.internal");
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.back(window, cx)));
+    vcx.run_until_parked();
+    assert!(focused(&mut vcx, |cx| view.read(cx).search_input().clone()));
+    vcx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.step(), Step::Type);
+        assert_eq!(v.config().host, "cache.internal");
+    });
+    // Nothing matches: Continue does nothing.
+    draw(&mut vcx);
+    vcx.simulate_input("x");
+    vcx.run_until_parked();
+    vcx.update(|_, cx| assert!(view.read(cx).visible_kinds(cx).is_empty()));
+    vcx.update(|window, cx| view.update(cx, |v, cx| v.continue_to_form(window, cx)));
+    assert_eq!(vcx.update(|_, cx| view.read(cx).step()), Step::Type);
+}
+
+#[gpui::test]
+fn the_explorers_add_and_editing_open_on_the_form(cx: &mut TestAppContext) {
+    use boa_core::connections::DbKind;
+    let dir = TempDir::new("direct");
+    seed(dir.path(), "c1", None);
+    let mut vcx = init(cx, dir.path());
+    // "Add Snowflake" in the explorer: the type is picked, so step 2.
+    let view = vcx.update(|window, cx| open_new_view(DbKind::Snowflake, window, cx).unwrap());
+    vcx.run_until_parked();
+    vcx.update(|_, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.step(), Step::Form);
+        assert_eq!(v.title(), "New Snowflake data source");
+    });
+    assert!(focused(&mut vcx, |cx| view
+        .read(cx)
+        .input(Field::Name)
+        .clone()));
+    vcx.update(|window, cx| window.close_dialog(cx));
+    vcx.run_until_parked();
+
+    // Editing: the form, without step 1.
+    wait_for(&mut vcx, "the list", |vcx| {
+        vcx.update(|_, cx| {
+            AppState::global(cx)
+                .connections
+                .read(cx)
+                .get("c1")
+                .is_some()
+        })
+    });
+    let edit = open(&mut vcx, Some("c1"));
+    vcx.update(|_, cx| {
+        let v = edit.read(cx);
+        assert_eq!(v.step(), Step::Form);
+        assert_eq!(v.title(), "Edit Seeded");
+    });
+    assert!(focused(&mut vcx, |cx| edit
+        .read(cx)
+        .input(Field::Name)
+        .clone()));
 }

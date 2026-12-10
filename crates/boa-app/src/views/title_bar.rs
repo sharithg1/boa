@@ -11,10 +11,16 @@
 //! and reorder by dragging one onto another; the strip scrolls horizontally
 //! when they overflow.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
 use gpui::prelude::*;
 use gpui::{
-    App, ClipboardItem, Context, Entity, FontWeight, MouseButton, ScrollHandle, SharedString,
-    Subscription, Window, div, px,
+    Animation, AnimationExt as _, AnyElement, App, ClipboardItem, Context, Entity, FontWeight,
+    MouseButton, Pixels, ScrollHandle, SharedString, Subscription, Window, div, ease_in_out,
+    ease_out_quint, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -29,8 +35,20 @@ use crate::app_state::AppState;
 use crate::models::catalogs::DbKey;
 use crate::models::layout::{Layout, PanelKind};
 use crate::models::prefs::RightTab;
-use crate::models::workspaces::{TabKind, Workspaces};
+use crate::models::workspaces::{CLOSED_TAB_TTL, ClosedTab, TabKind, Workspaces};
 use crate::theme::{self, ActivePalette as _};
+
+/// How long a newly opened tab takes to slide and fade in.
+const TAB_OPEN_ANIMATION: Duration = Duration::from_millis(220);
+/// How long after it opens a tab still counts as new (comfortably more than
+/// the animation, so a slow first frame still plays it).
+const TAB_OPEN_WINDOW: Duration = Duration::from_secs(1);
+/// How far below its place a newly opened tab starts.
+const TAB_OPEN_OFFSET: f32 = 6.;
+/// How long a closed tab takes to shrink and fade away.
+const TAB_CLOSE_ANIMATION: Duration = Duration::from_millis(180);
+/// The gap between pills in the strip.
+const TAB_GAP: f32 = 2.;
 
 /// Height of the row (`h-10`).
 pub const TITLE_BAR_HEIGHT: gpui::Pixels = px(40.);
@@ -72,6 +90,63 @@ fn encode_uri_component(s: &str) -> String {
     out
 }
 
+/// A closed tab's ghost: its icon and label, narrowing from the pill's last
+/// width (`width`) to nothing and fading out; the negative margin takes back
+/// the strip's gap as it goes.
+fn closing_tab(
+    tab: &ClosedTab,
+    width: Option<Pixels>,
+    kind_icon: IconName,
+    p: &theme::Palette,
+) -> AnyElement {
+    let width = f32::from(width.unwrap_or(px(120.)));
+    let (label, is_table, preview) = match &tab.kind {
+        TabKind::Query { title } => (title.clone(), false, false),
+        TabKind::Table { table, preview, .. } => (table.clone(), true, *preview),
+    };
+    // The outer box has no padding of its own, so it can shrink to nothing;
+    // the row inside keeps the pill's padding and is clipped.
+    div()
+        .id(SharedString::from(format!("title-tab-ghost-{}", tab.id)))
+        .flex_none()
+        .h(px(28.))
+        .overflow_hidden()
+        .rounded(theme::radius::MD)
+        .text_size(theme::text::BASE)
+        .text_color(if tab.was_active { p.body } else { p.quiet })
+        .when(tab.was_active, |d| d.bg(p.card))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h_full()
+                .pl(px(10.))
+                .child(div().flex_none().child(icon(kind_icon, 14., p.quiet)))
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .when(is_table, |d| {
+                            d.font_family(theme::MONO_FONT).text_size(theme::text::SM)
+                        })
+                        .when(preview, |d| d.italic())
+                        .child(label),
+                ),
+        )
+        .with_animation(
+            SharedString::from(format!("title-tab-closing-{}", tab.id)),
+            Animation::new(TAB_CLOSE_ANIMATION).with_easing(ease_in_out),
+            move |el, delta| {
+                el.w(px(width * (1. - delta)))
+                    .mr(px(-TAB_GAP * delta))
+                    .opacity(1. - delta)
+            },
+        )
+        .into_any_element()
+}
+
 /// A tab being dragged (its drag preview).
 #[derive(Debug, Clone)]
 pub struct DraggedTab {
@@ -101,6 +176,9 @@ impl Render for DraggedTab {
 pub struct TitleBar {
     workspaces: Option<Entity<Workspaces>>,
     scroll: ScrollHandle,
+    /// Each tab pill's width at the last paint, by tab id: a closed tab
+    /// shrinks from it.
+    tab_widths: Rc<RefCell<HashMap<SharedString, Pixels>>>,
     drag: WindowDrag,
     _subscriptions: Vec<Subscription>,
 }
@@ -117,6 +195,7 @@ impl TitleBar {
         Self {
             workspaces: state.map(|s| s.workspaces),
             scroll: ScrollHandle::new(),
+            tab_widths: Rc::default(),
             drag: WindowDrag::new(),
             _subscriptions: subscriptions,
         }
@@ -190,6 +269,39 @@ impl TitleBar {
             })
             .unwrap_or_default();
         let workspaces = self.workspaces.clone();
+        // The tab opened just now (not one shown again after switching
+        // databases or relaunching) slides up and fades in.
+        let opened = self.workspaces.as_ref().and_then(|w| {
+            w.read(cx)
+                .opened
+                .as_ref()
+                .filter(|(_, at)| at.elapsed() < TAB_OPEN_WINDOW)
+                .map(|(id, _)| id.clone())
+        });
+        let kind_icon = |kind: &TabKind| match kind {
+            TabKind::Query { .. } => IconName::FileCode,
+            TabKind::Table { schema, table, .. }
+                if catalog_views
+                    .iter()
+                    .any(|(s, t)| s == schema.as_ref() && t == table.as_ref()) =>
+            {
+                IconName::Eye
+            }
+            TabKind::Table { .. } => IconName::Table2,
+        };
+        // Tabs of this database closed just now shrink away where they were.
+        let closed: Vec<ClosedTab> = self
+            .workspaces
+            .as_ref()
+            .map(|w| {
+                w.read(cx)
+                    .closed
+                    .iter()
+                    .filter(|c| c.key == key && c.at.elapsed() < CLOSED_TAB_TTL)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         let strip = tabs.tabs.iter().enumerate().map(|(i, tab)| {
             let is_active = tabs.active_tab.as_ref() == Some(&tab.id);
             let id = tab.id.clone();
@@ -203,15 +315,7 @@ impl TitleBar {
                     preview,
                 } => (*preview, true, format!("{schema}.{table}")),
             };
-            let is_view = matches!(&tab.kind, TabKind::Table { schema, table, .. }
-                if catalog_views.iter().any(|(s, t)| s == schema.as_ref() && t == table.as_ref()));
-            let kind_icon = if !is_table {
-                IconName::FileCode
-            } else if is_view {
-                IconName::Eye
-            } else {
-                IconName::Table2
-            };
+            let kind_icon = kind_icon(&tab.kind);
             let running = tab.is_running(cx);
             let (hover_bg, soft) = (p.hover, p.soft);
             let (close_hover_bg, body) = (p.hover_strong, p.body);
@@ -236,7 +340,8 @@ impl TitleBar {
             };
             let drop_ws = workspaces.clone();
             let drop_key = key.clone();
-            div()
+            let is_opening = opened.as_ref() == Some(&id);
+            let pill = div()
                 .id(SharedString::from(format!("title-tab-{id}")))
                 .group(group.clone())
                 .flex_none()
@@ -312,25 +417,61 @@ impl TitleBar {
                         })
                         // No colour of its own: the button's text colour (brighter on hover).
                         .child(gpui_component::Icon::new(IconName::X).size(px(12.))),
-                )
+                );
+            if is_opening {
+                pill.relative()
+                    .with_animation(
+                        SharedString::from(format!("title-tab-open-{id}")),
+                        Animation::new(TAB_OPEN_ANIMATION).with_easing(ease_out_quint()),
+                        |el, delta| {
+                            el.top(px(TAB_OPEN_OFFSET * (1. - delta)))
+                                .opacity(0.2 + 0.8 * delta)
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                pill.into_any_element()
+            }
         });
+        // The pills, with the closed tabs' ghosts back at their old places;
+        // `order` names each child's tab (None: a ghost).
+        let mut children: Vec<AnyElement> = strip.collect();
+        let mut order: Vec<Option<SharedString>> =
+            tabs.tabs.iter().map(|t| Some(t.id.clone())).collect();
+        for c in &closed {
+            let at = c.index.min(children.len());
+            let width = self.tab_widths.borrow().get(&c.id).copied();
+            children.insert(at, closing_tab(c, width, kind_icon(&c.kind), &p));
+            order.insert(at, None);
+        }
         if let Some(i) = tabs
             .active_tab
             .as_ref()
-            .and_then(|a| tabs.tabs.iter().position(|t| &t.id == a))
+            .and_then(|a| order.iter().position(|t| t.as_ref() == Some(a)))
         {
             self.scroll.scroll_to_item(i);
         }
+        let widths = self.tab_widths.clone();
+        let ghosts: Vec<SharedString> = closed.iter().map(|c| c.id.clone()).collect();
         div()
+            .on_children_prepainted(move |bounds, _, _| {
+                let mut widths = widths.borrow_mut();
+                widths.retain(|id, _| ghosts.contains(id));
+                for (id, b) in order.iter().zip(bounds) {
+                    if let Some(id) = id {
+                        widths.insert(id.clone(), b.size.width);
+                    }
+                }
+            })
             .id("title-tabs")
             .ml_2()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(px(TAB_GAP))
             .overflow_x_scroll()
             .track_scroll(&self.scroll)
-            .children(strip)
+            .children(children)
     }
 
     fn render_new_tab(&self, active: &ActiveDb) -> impl IntoElement {

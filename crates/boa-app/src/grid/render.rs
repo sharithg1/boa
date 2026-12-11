@@ -455,6 +455,7 @@ impl ResultGrid {
             .child(strip)
             .child(
                 div()
+                    .id("grid-corner")
                     .absolute()
                     .top_0()
                     .left_0()
@@ -462,7 +463,20 @@ impl ResultGrid {
                     .h_full()
                     .bg(p.background)
                     .border_r_1()
-                    .border_color(p.border),
+                    .border_color(p.border)
+                    // Clickable only when there is something to select.
+                    .when(page.row_count() > 0 && page.col_count() > 0, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .tooltip(chrome::tooltip("Select all (⌘A)"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.corner_clicked(window, cx);
+                                }),
+                            )
+                    }),
             )
             .into_any_element()
     }

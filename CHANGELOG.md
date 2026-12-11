@@ -12,7 +12,7 @@ New shows it again).
 - A release can't be cut without a section for its version
   (`scripts/check-changelog.sh`).
 
-## Unreleased
+## 0.13.0 - 2026-12-11
 
 ### New
 

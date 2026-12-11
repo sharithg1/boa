@@ -533,7 +533,7 @@ impl TitleBar {
             .map(|s| config_url(&s.config, &active.database))
             .unwrap_or_default();
         let id = active.connection_id.to_string();
-        let connected = active.is_connected();
+        let can_disconnect = active.status.can_disconnect();
         Button::new("title-connection-actions")
             .ghost()
             .xsmall()
@@ -577,7 +577,7 @@ impl TitleBar {
                     .item(
                         PopupMenuItem::new("Disconnect")
                             .icon(IconName::Unplug)
-                            .disabled(!connected)
+                            .disabled(!can_disconnect)
                             .on_click(move |_, _, cx| {
                                 if let Some(state) = AppState::try_global(cx).cloned() {
                                     let id = id.clone();

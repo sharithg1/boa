@@ -81,6 +81,15 @@ impl ConnState {
             Self::Failed { .. } => "failed",
         }
     }
+
+    /// Disconnect is offered: connected, or still wanted after losing the
+    /// server (reconnecting, failed). Not while a connect is in flight.
+    pub fn can_disconnect(&self) -> bool {
+        matches!(
+            self,
+            Self::Connected { .. } | Self::Reconnecting { .. } | Self::Failed { .. }
+        )
+    }
 }
 
 /// The key of a connection's status toast (store.ts `connToastKey`).
@@ -127,8 +136,13 @@ pub enum ConnectionsEvent {
     Connected { id: String },
     /// The user disconnected.
     Disconnected { id: String },
-    /// Saved from the dialog (`created`: a new data source).
-    Saved { id: String, created: bool },
+    /// Saved from the dialog (`created`: a new data source;
+    /// `database_changed`: an existing one now names another database).
+    Saved {
+        id: String,
+        created: bool,
+        database_changed: bool,
+    },
     /// Deleted: drop its workspaces / tree state.
     Deleted { id: String },
     /// Open (or refresh) the password prompt for this connection.
@@ -651,6 +665,9 @@ impl Connections {
                     let has_password = save_password
                         && (password.is_some() || prev.as_ref().is_some_and(|p| p.has_password));
                     let name = config.name.clone();
+                    let database_changed = prev
+                        .as_ref()
+                        .is_some_and(|p| p.config.database != config.database);
                     let saved = SavedConnection {
                         config,
                         has_password,
@@ -666,6 +683,7 @@ impl Connections {
                     cx.emit(ConnectionsEvent::Saved {
                         id: id.clone(),
                         created: prev.is_none(),
+                        database_changed,
                     });
                     cx.notify();
                     let open = this.is_connected(&id);

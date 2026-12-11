@@ -41,12 +41,12 @@ use crate::actions::ToggleQueryHistory;
 use crate::app_state::AppState;
 use crate::editor::{CaretPos, RunStatement, SqlEditor, SqlEditorEvent};
 use crate::grid::{GridContent, GridEvent, ResultGrid, TableContext};
-use crate::models::catalogs::Catalogs;
+use crate::models::catalogs::{Catalogs, DbKey};
 use crate::models::connections::ConnState;
 use crate::models::console::{Console, ConsoleEvent};
 use crate::models::exports::table_tab_source;
 use crate::models::table_tab::{TableNav, TableTab, TableTabEvent};
-use crate::models::workspaces::{Tab, TabContent, TabId, Workspaces};
+use crate::models::workspaces::{Tab, TabContent, TabId, Workspaces, all_databases};
 use crate::theme::{self, ActivePalette as _};
 
 /// Toolbar height (`h-9`).
@@ -614,6 +614,7 @@ impl Workspace {
         let picker_console = console.clone();
         let picker_editor = editor.clone();
         let database = active.database.clone();
+        let databases = picker_databases(active, cx);
         let picker = tool_menu_trigger(
             "console-schema",
             format!("{}.{schema}", active.database),
@@ -623,9 +624,27 @@ impl Workspace {
         )
         .tooltip("Default schema")
         .dropdown_menu(move |menu, _, _| {
-            let mut menu = menu
-                .min_w(px(208.))
-                .item(PopupMenuItem::label(database.clone()));
+            let mut menu = menu.min_w(px(208.));
+            for key in &databases {
+                let current = key.database == database.as_ref();
+                let key = key.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(key.database.clone())
+                        .icon(IconName::Database)
+                        .checked(current)
+                        .on_click(move |_, _, cx| {
+                            if current {
+                                return;
+                            }
+                            if let Some(state) = AppState::try_global(cx).cloned() {
+                                let key = key.clone();
+                                state
+                                    .workspaces
+                                    .update(cx, |w, cx| w.select_database(key, cx));
+                            }
+                        }),
+                );
+            }
             menu = menu.separator();
             for name in &schema_names {
                 let (console, editor, name) =
@@ -954,6 +973,21 @@ impl Workspace {
                     .child(format!("{info}{total}")),
             )
     }
+}
+
+/// The databases the console's schema picker offers: the connection's shown
+/// databases (sidebar order), with the selected one first when it isn't
+/// shown, so a console that ended up elsewhere can always switch back.
+fn picker_databases(active: &ActiveDb, cx: &App) -> Vec<DbKey> {
+    let mut keys: Vec<DbKey> = all_databases(cx)
+        .into_iter()
+        .filter(|k| k.connection_id == active.connection_id.as_ref())
+        .collect();
+    let selected = active.key();
+    if !keys.contains(&selected) {
+        keys.insert(0, selected);
+    }
+    keys
 }
 
 /// The table toolbar's Export menu is disabled (Workspace.tsx

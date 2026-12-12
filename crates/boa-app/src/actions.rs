@@ -105,6 +105,52 @@ actions!(
         SaveValue,
     ]
 );
+
+// ── Console find / replace (`SqlEditor > Input`, the bar's `SqlFind`) ────────
+actions!(
+    boa,
+    [
+        /// ⌘F in a console: open the find bar with the selection as the
+        /// query, or focus it (also in the ⌘K palette).
+        FindInConsole,
+        /// ⌘R / ⌘⌥F in a console: open the find bar with the replace field.
+        ReplaceInConsole,
+        /// ⌘G in a console or its find bar, Enter in the find field: select
+        /// the next match (wrapping).
+        FindNext,
+        /// ⌘⇧G, ⇧Enter in the find field: select the previous match.
+        FindPrevious,
+        /// Esc in the find bar, or in the console while it is open: close it.
+        CloseFind,
+        /// Enter in the replace field: replace the current match, select the next.
+        ReplaceMatch,
+        /// ⌘Enter in the replace field, ⌥⌘Enter in the find bar: replace
+        /// every match (one undo step).
+        ReplaceAllMatches,
+        /// Tab / ⇧Tab in the find bar: the other field.
+        SwitchFindField,
+        /// ⌥⌘C in the find bar: toggle match case.
+        ToggleFindCase,
+        /// ⌥⌘W in the find bar: toggle whole words.
+        ToggleFindWholeWord,
+        /// ⌥⌘X in the find bar: toggle regex.
+        ToggleFindRegex,
+    ]
+);
+
+// ── Console navigation (`SqlEditor > Input`) ──────────────────────────────────
+actions!(
+    boa,
+    [
+        /// ⌘B (or ⌘-click) in a console: an alias / CTE / output column
+        /// jumps to its declaration; a table, view or column is revealed in
+        /// the Database Explorer and its table opens (also in the ⌘K palette).
+        GoToDeclaration,
+        /// ⇧F6 in a console: rename the alias / CTE / output column under the
+        /// caret in its statement (a cursor on each occurrence).
+        RenameInStatement,
+    ]
+);
 /// Tab: accept the open completion, else indent.
 pub use crate::editor::AcceptCompletionOrIndent;
 /// Ctrl+Space: explicit completion (bound in `SqlEditor > Input`).

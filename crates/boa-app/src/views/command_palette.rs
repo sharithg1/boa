@@ -74,6 +74,17 @@ pub enum ActionKind {
     ColorTheme,
     /// Shows the running version's release notes (Help → What's New).
     WhatsNew,
+    /// Find / replace / Go to Declaration in the active console (its
+    /// editor gets the focus back, then the action).
+    Console(ConsoleCommand),
+}
+
+/// A console command of the palette.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleCommand {
+    Find,
+    Replace,
+    GoToDeclaration,
 }
 
 /// A command listed after the tables (CommandPalette.tsx `ACTIONS`).
@@ -87,7 +98,7 @@ pub struct PaletteAction {
 }
 
 /// The palette's commands.
-pub const ACTIONS: [PaletteAction; 3] = [
+pub const ACTIONS: [PaletteAction; 6] = [
     PaletteAction {
         id: "history",
         label: "Query History",
@@ -126,6 +137,34 @@ pub const ACTIONS: [PaletteAction; 3] = [
             "version",
         ],
         kind: ActionKind::WhatsNew,
+    },
+    PaletteAction {
+        id: "find",
+        label: "Find in Console",
+        keys: "⌘F",
+        words: &["find", "search", "console", "editor", "text"],
+        kind: ActionKind::Console(ConsoleCommand::Find),
+    },
+    PaletteAction {
+        id: "replace",
+        label: "Replace in Console",
+        keys: "⌘R",
+        words: &["replace", "find", "console", "editor", "text"],
+        kind: ActionKind::Console(ConsoleCommand::Replace),
+    },
+    PaletteAction {
+        id: "declaration",
+        label: "Go to Declaration",
+        keys: "⌘B",
+        words: &[
+            "go",
+            "declaration",
+            "definition",
+            "navigate",
+            "jump",
+            "console",
+        ],
+        kind: ActionKind::Console(ConsoleCommand::GoToDeclaration),
     },
 ];
 
@@ -524,6 +563,16 @@ impl CommandPalette {
                 // After the palette has closed (and given the focus back).
                 ActionKind::ColorTheme => crate::app::open_theme_picker(cx),
                 ActionKind::WhatsNew => crate::app::show_whats_new(cx),
+                ActionKind::Console(command) => {
+                    let action: Box<dyn gpui::Action> = match command {
+                        ConsoleCommand::Find => Box::new(crate::actions::FindInConsole),
+                        ConsoleCommand::Replace => Box::new(crate::actions::ReplaceInConsole),
+                        ConsoleCommand::GoToDeclaration => {
+                            Box::new(crate::actions::GoToDeclaration)
+                        }
+                    };
+                    crate::app::dispatch_to_console(action, cx);
+                }
             },
         }
     }
@@ -677,6 +726,15 @@ impl CommandPalette {
             ActionKind::History => BoaIcon::History.icon(),
             ActionKind::ColorTheme => gpui_component::Icon::new(IconName::Palette),
             ActionKind::WhatsNew => gpui_component::Icon::new(IconName::Info),
+            ActionKind::Console(ConsoleCommand::Find) => {
+                gpui_component::Icon::new(IconName::Search)
+            }
+            ActionKind::Console(ConsoleCommand::Replace) => {
+                gpui_component::Icon::new(IconName::Replace)
+            }
+            ActionKind::Console(ConsoleCommand::GoToDeclaration) => {
+                gpui_component::Icon::new(IconName::ArrowRight)
+            }
         };
         Self::row_shell(i, selected, p, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.choose(Choice::Action(a), cx)))

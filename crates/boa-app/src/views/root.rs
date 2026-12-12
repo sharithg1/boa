@@ -94,10 +94,21 @@ impl RootView {
             cx.new(|cx| super::whats_new::WhatsNewView::new(state.whats_new.clone(), cx));
         let status_bar = cx.new(StatusBar::new);
         super::guard_dialogs::install(window, cx);
-        let caret = cx.subscribe(&workspace, |this, _, event: &WorkspaceEvent, cx| {
-            let WorkspaceEvent::Caret(caret) = *event;
-            this.status_bar.update(cx, |s, cx| s.set_caret(caret, cx));
-        });
+        let caret = cx.subscribe(
+            &workspace,
+            |this, _, event: &WorkspaceEvent, cx| match event {
+                WorkspaceEvent::Caret(caret) => {
+                    let caret = *caret;
+                    this.status_bar.update(cx, |s, cx| s.set_caret(caret, cx));
+                }
+                // Go to Declaration: the explorer shows the object (opening if hidden).
+                WorkspaceEvent::Reveal { key, target } => {
+                    this.layout
+                        .update(cx, |l, cx| l.set_open(PanelKind::Sidebar, true, cx));
+                    this.sidebar.update(cx, |s, cx| s.reveal(key, target, cx));
+                }
+            },
+        );
         let layout_events = cx.subscribe_in(
             &state.layout,
             window,

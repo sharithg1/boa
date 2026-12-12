@@ -283,6 +283,7 @@ async fn live_objects_of_the_fixtures() {
     let bump = fx.routines.iter().find(|r| r.name == "bump").unwrap();
     assert_eq!(bump.kind, RoutineKind::Procedure);
     assert_eq!(bump.result, None);
+    assert_eq!(bump.signature(), "bump(counter text, step integer)");
     let slow_rows = fx.routines.iter().find(|r| r.name == "slow_rows").unwrap();
     assert_eq!(slow_rows.kind, RoutineKind::Function);
     assert_eq!(slow_rows.language, "plpgsql");

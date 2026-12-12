@@ -143,10 +143,40 @@ pub struct Routine {
 
 impl Routine {
     /// `name(args)`: its label in the explorer, and how it is told apart
-    /// from its overloads.
+    /// from its overloads. The default `IN` mode is left out (Postgres
+    /// writes it for procedures: `IN a integer`); `OUT`, `INOUT` and
+    /// `VARIADIC` stay.
     pub fn signature(&self) -> String {
-        format!("{}({})", self.name, self.args)
+        let args: Vec<&str> = split_args(&self.args)
+            .into_iter()
+            .map(|a| a.strip_prefix("IN ").unwrap_or(a))
+            .collect();
+        format!("{}({})", self.name, args.join(", "))
     }
+}
+
+/// `pg_get_function_identity_arguments` split at its top-level commas (not
+/// those inside `numeric(10,2)` or a quoted name), each argument trimmed.
+fn split_args(args: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let (mut depth, mut quoted, mut start) = (0usize, false, 0);
+    for (i, c) in args.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth = depth.saturating_sub(1),
+            ',' if !quoted && depth == 0 => {
+                out.push(args[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = args[start..].trim();
+    if !last.is_empty() || !out.is_empty() {
+        out.push(last);
+    }
+    out
 }
 
 /// A sequence.
@@ -465,6 +495,27 @@ mod tests {
             ..Routine::default()
         };
         assert_eq!(f.signature(), "add(a integer, b integer)");
+        let sig = |args: &str| {
+            Routine {
+                name: "p".into(),
+                args: args.into(),
+                ..Routine::default()
+            }
+            .signature()
+        };
+        assert_eq!(sig(""), "p()");
+        assert_eq!(
+            sig("IN counter text, IN step integer"),
+            "p(counter text, step integer)"
+        );
+        assert_eq!(
+            sig("IN x numeric(10,2), INOUT y integer, OUT z text, VARIADIC v text[]"),
+            "p(x numeric(10,2), INOUT y integer, OUT z text, VARIADIC v text[])"
+        );
+        assert_eq!(
+            sig("IN \"IN a, b\" integer, integer"),
+            "p(\"IN a, b\" integer, integer)"
+        );
         let name = |o: DbObject| o.display_name();
         assert_eq!(
             name(DbObject::Routine {

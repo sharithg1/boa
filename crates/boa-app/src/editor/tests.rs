@@ -687,3 +687,50 @@ fn changed_part_keeps_the_common_start_and_end() {
     assert_eq!(changed_part("é", "è"), (0..2, "è"));
     assert_eq!(changed_part("aa", "aaa"), (2..2, "a"));
 }
+
+#[test]
+fn the_right_click_menu_offers_reformat_sql_above_the_edit_items() {
+    let shown = |sql, selection| {
+        context_menu_rows(sql, selection)
+            .into_iter()
+            .map(|row| match row {
+                Some((label, enabled, action)) => {
+                    format!(
+                        "{label}{} {}",
+                        if enabled { "" } else { " (off)" },
+                        action.name()
+                    )
+                }
+                None => "--".to_owned(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shown(true, false),
+        [
+            "Reformat SQL boa::ReformatSql",
+            "--",
+            "Cut (off) input::Cut",
+            "Copy (off) input::Copy",
+            "Paste input::Paste",
+            "--",
+            "Select All input::SelectAll",
+        ]
+    );
+    let with_selection = shown(true, true);
+    assert_eq!(with_selection[2], "Cut input::Cut");
+    assert_eq!(with_selection[3], "Copy input::Copy");
+    // A Redis console has no SQL to reformat.
+    assert_eq!(shown(false, true)[0], "Cut input::Cut");
+    assert_eq!(shown(false, true).len(), 5);
+}
+
+#[gpui::test]
+fn reformat_sql_dispatched_to_the_focused_editor_reformats_it(cx: &mut TestAppContext) {
+    // The right-click menu dispatches its action to the focused input, as here.
+    let (f, cx) = open(cx);
+    f.set("select a,b from t", 0..0, cx);
+    cx.dispatch_action(crate::actions::ReformatSql);
+    settle(cx);
+    assert_eq!(f.text(cx), "SELECT\n    a,\n    b\nFROM t");
+}

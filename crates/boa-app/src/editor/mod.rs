@@ -17,8 +17,8 @@
 //!   while erasing), ↑ ↓ PgUp PgDn move, Enter inserts before the rest of the
 //!   word, Tab replaces the whole word, Esc closes; `count(|)` puts the caret
 //!   inside, a schema (`billing.`) re-opens on its tables;
-//! - **Reformat SQL** (⌥⌘L, [`SqlEditor::reformat`]): the selection, else the
-//!   whole console, through `boa_core::sql::format` with the Settings prefs,
+//! - **Reformat SQL** (⌥⌘L or the right-click menu, [`context_menu_rows`];
+//!   [`SqlEditor::reformat`]): the selection, else the whole console, through `boa_core::sql::format` with the Settings prefs,
 //!   as one edit ⌘Z undoes;
 //! - the statement under the caret is outlined while the editor has focus;
 //! - [`SqlEditorEvent`] reports text changes and the caret (status bar).
@@ -47,13 +47,14 @@ use boa_core::sql::{
     Catalog, CompletionResult, Dialect, FormatOptions, Schema, Span, format_sql, format_with_caret,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, Styled as _, Subscription, Window, actions, div, px,
+    Action, App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, ScrollHandle, SharedString, Styled as _, Subscription, Window, actions, div, px,
 };
 use gpui_component::input::{
-    Editor, EditorState, GutterStyle, IndentInline, InputEditsEvent, InputEvent, TabSize,
+    self, Editor, EditorState, GutterStyle, IndentInline, InputEditsEvent, InputEvent, TabSize,
 };
+use gpui_component::native_menu::NativeMenu;
 
 use crate::actions::{
     Confirm, Dismiss, ReformatSql, RunOrArm, SelectNext, SelectPageDown, SelectPageUp,
@@ -71,6 +72,28 @@ actions!(
         TriggerCompletion,
     ]
 );
+
+/// One row of the console's right-click menu: label, enabled, action. `None`
+/// is a separator.
+pub type MenuRow = Option<(&'static str, bool, Box<dyn Action>)>;
+
+/// The console's right-click menu: Reformat SQL (not in a Redis console) above
+/// gpui-component's usual Cut / Copy / Paste / Select All, which it replaces.
+/// Its Go to Definition and Show Code Actions are left out: the console has no
+/// language server, so they were always greyed out.
+pub fn context_menu_rows(sql: bool, selection: bool) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = Vec::new();
+    if sql {
+        rows.push(Some(("Reformat SQL", true, Box::new(ReformatSql))));
+        rows.push(None);
+    }
+    rows.push(Some(("Cut", selection, Box::new(input::Cut))));
+    rows.push(Some(("Copy", selection, Box::new(input::Copy))));
+    rows.push(Some(("Paste", true, Box::new(input::Paste))));
+    rows.push(None);
+    rows.push(Some(("Select All", true, Box::new(input::SelectAll))));
+    rows
+}
 
 /// Key context of the editor pane (around gpui-component's `Input` context).
 pub const KEY_CONTEXT: &str = "SqlEditor";
@@ -1042,6 +1065,23 @@ impl Render for SqlEditor {
             context.push_str(CHOOSER_CONTEXT);
         }
         let overlays = self.render_overlays(cx);
+        // Read when the menu opens (right-click has moved the caret by then).
+        let this = cx.entity().downgrade();
+        let menu = move |menu: NativeMenu, _: &mut Window, cx: &mut App| {
+            let Some(this) = this.upgrade() else {
+                return menu;
+            };
+            let editor = this.read(cx);
+            let selection = !editor.state.read(cx).selected_range().is_empty();
+            context_menu_rows(!editor.redis, selection)
+                .into_iter()
+                .fold(menu, |menu, row| match row {
+                    Some((label, enabled, action)) => {
+                        menu.menu_with_disabled(label, !enabled, action)
+                    }
+                    None => menu.separator(),
+                })
+        };
         let frame = self.drawn.clone().map(|(range, armed)| {
             outline::outline(
                 self.state.clone(),
@@ -1084,6 +1124,7 @@ impl Render for SqlEditor {
                         .font_family(theme::MONO_FONT)
                         .text_size(theme::text::SM)
                         .line_height(theme::text::SM_LINE)
+                        .context_menu(menu)
                         // Workspace.tsx's gutter: the numbers end `pr-5` before
                         // the divider, the text starts `pl-3` after it.
                         .pl(gutter_pad_left(window))

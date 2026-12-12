@@ -104,7 +104,7 @@ actions!(
         /// ⌘↵ in the value editor: save the value (Phase 4).
         SaveValue,
         /// ⌥⌘L in a console, the toolbar's Reformat button, "Reformat SQL"
-        /// in the ⌘K palette: reformat the selection, else the whole
+        /// in the editor's right-click menu and the ⌘K palette: reformat the selection, else the whole
         /// console, as one undoable edit (editor; `boa_core::sql::format`).
         ReformatSql,
     ]

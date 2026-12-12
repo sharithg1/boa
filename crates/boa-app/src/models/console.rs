@@ -10,12 +10,22 @@
 //! asks and calls [`Console::execute`]), then `Backend::run_query` with
 //! `prefs.rowLimit` rows.
 //!
+//! Explaining ([`Console::explain`], Postgres only) takes the same path:
+//! the statement is wrapped (`boa_core::explain::explain_sql`, which also
+//! refuses what EXPLAIN can't take), the guard rails check the wrapped
+//! statement (EXPLAIN ANALYZE of a write counts as running it, so it asks
+//! first: [`ConsoleEvent::ConfirmExplain`]), then `Backend::explain` (which
+//! rolls EXPLAIN ANALYZE back). The plan is kept beside the rows
+//! ([`Console::plan`]); the result tab shows the newer of the two, and
+//! [`Console::set_view`] switches.
+//!
 //! [`Connections::ensure_connected`]: super::connections::Connections::ensure_connected
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use boa_core::error::CmdError;
+use boa_core::explain::{ExplainMode, Explained, explain_sql};
 use boa_core::grid::conn_tag::is_production;
 use boa_core::model::QueryResult;
 use boa_core::pg::CancelHandle;
@@ -46,6 +56,24 @@ pub struct ConsoleResult {
     pub run: u64,
 }
 
+/// The latest plan of a console (Explain / Explain Analyze).
+#[derive(Debug, Clone)]
+pub struct ConsolePlan {
+    pub explained: Arc<Explained>,
+    /// The EXPLAIN statement sent (the Output log's).
+    pub sql: String,
+    /// Which run produced it (shares the counter with [`ConsoleResult::run`]).
+    pub run: u64,
+}
+
+/// Which of its outputs a console's result tab shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResultView {
+    #[default]
+    Rows,
+    Plan,
+}
+
 /// What a console asks of its view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConsoleEvent {
@@ -53,6 +81,14 @@ pub enum ConsoleEvent {
     /// then [`Console::execute`] it.
     ConfirmRun {
         sql: String,
+        risks: Vec<Risk>,
+        production: bool,
+    },
+    /// EXPLAIN ANALYZE of a destructive statement: ask first, then
+    /// [`Console::execute_explain`] it (`sql` is the statement, unwrapped).
+    ConfirmExplain {
+        sql: String,
+        mode: ExplainMode,
         risks: Vec<Risk>,
         production: bool,
     },
@@ -69,6 +105,12 @@ pub struct Console {
     /// database's first schema in scope.
     pub default_schema: Option<String>,
     pub result: Option<ConsoleResult>,
+    /// The latest plan (Explain / Explain Analyze).
+    pub plan: Option<ConsolePlan>,
+    /// Which of `result` / `plan` the result tab shows (see [`Self::view`]).
+    view: ResultView,
+    /// What is in flight is an EXPLAIN (the tab's spinner, the toolbar).
+    pub explaining: Option<ExplainMode>,
     /// When the statement (or page) in flight started.
     pub running: Option<Instant>,
     /// The last statement failed (the strip under the editor), until the next run.
@@ -93,6 +135,9 @@ impl Console {
             sql: sql.into(),
             default_schema: None,
             result: None,
+            plan: None,
+            view: ResultView::Rows,
+            explaining: None,
             running: None,
             failed: None,
             runs: 0,
@@ -119,9 +164,34 @@ impl Console {
         }
     }
 
-    /// Drops the result (closing its result tab).
+    /// There is a result or a plan (the console has a result tab).
+    pub fn has_output(&self) -> bool {
+        self.result.is_some() || self.plan.is_some()
+    }
+
+    /// What the result tab shows: the chosen view, or the one there is.
+    pub fn view(&self) -> ResultView {
+        match (self.view, &self.result, &self.plan) {
+            (_, None, Some(_)) => ResultView::Plan,
+            (_, Some(_), None) => ResultView::Rows,
+            (view, _, _) => view,
+        }
+    }
+
+    /// Shows the rows or the plan in the result tab (both must exist to switch).
+    pub fn set_view(&mut self, view: ResultView, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.view = view;
+            cx.notify();
+        }
+    }
+
+    /// Drops the result and the plan (closing its result tab).
     pub fn close_result(&mut self, cx: &mut Context<Self>) {
-        if self.result.take().is_some() {
+        let had = self.has_output();
+        self.result = None;
+        self.plan = None;
+        if had {
             if let Some(state) = AppState::try_global(cx).cloned() {
                 let id = self.tab_id.clone();
                 state.workspaces.update(cx, |w, cx| {
@@ -138,6 +208,17 @@ impl Console {
     /// when needed, checks the guard rails, then executes. Nothing while
     /// another statement of this console runs.
     pub fn run(&mut self, sql: String, cx: &mut Context<Self>) {
+        self.begin(sql, None, cx);
+    }
+
+    /// EXPLAINs one statement (the selection or the one under the caret),
+    /// like [`Self::run`]: connects first, refuses what EXPLAIN can't take,
+    /// checks the guard rails (EXPLAIN ANALYZE runs it), then explains.
+    pub fn explain(&mut self, sql: String, mode: ExplainMode, cx: &mut Context<Self>) {
+        self.begin(sql, Some(mode), cx);
+    }
+
+    fn begin(&mut self, sql: String, explain: Option<ExplainMode>, cx: &mut Context<Self>) {
         let text = sql.trim().to_owned();
         if text.is_empty() || self.running.is_some() {
             return;
@@ -161,12 +242,17 @@ impl Console {
             if let Some(connect) = connect {
                 let _ = connect.await;
             }
-            this.update(cx, |this, cx| this.after_connect(text, cx))
+            this.update(cx, |this, cx| this.after_connect(text, explain, cx))
                 .ok();
         }));
     }
 
-    fn after_connect(&mut self, text: String, cx: &mut Context<Self>) {
+    fn after_connect(
+        &mut self,
+        text: String,
+        explain: Option<ExplainMode>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(state) = AppState::try_global(cx).cloned() else {
             return;
         };
@@ -192,6 +278,36 @@ impl Console {
             confirm_destructive: state.prefs.read(cx).get().confirm_destructive,
         };
         let redis = saved.as_ref().is_some_and(|s| s.config.kind.is_redis());
+        if let Some(mode) = explain {
+            let postgres = saved
+                .as_ref()
+                .is_some_and(|s| crate::views::workspace::explains(s.config.kind));
+            if !postgres {
+                let error = RunError::plain("Query plans are only available for PostgreSQL");
+                self.fail(text, at, error, cx);
+                return;
+            }
+            let wrapped = match explain_sql(&text, mode) {
+                Ok(wrapped) => wrapped,
+                Err(message) => {
+                    self.fail(text, at, RunError::plain(message), cx);
+                    return;
+                }
+            };
+            match check_run_in(&wrapped, ctx, Dialect::Postgres) {
+                RunGuard::Go => self.execute_explain(text, mode, cx),
+                RunGuard::Blocked(message) => {
+                    self.fail(wrapped, at, RunError::plain(message), cx);
+                }
+                RunGuard::Confirm(risks) => cx.emit(ConsoleEvent::ConfirmExplain {
+                    sql: text,
+                    mode,
+                    risks,
+                    production: ctx.production,
+                }),
+            }
+            return;
+        }
         let guard = if redis {
             check_redis_run(&text, ctx)
         } else {
@@ -236,6 +352,78 @@ impl Console {
         }));
     }
 
+    /// Explains `sql` now (after the guard rails said go, or the user
+    /// confirmed). Nothing while another statement of this console runs.
+    pub fn execute_explain(&mut self, sql: String, mode: ExplainMode, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some(state) = AppState::try_global(cx).cloned() else {
+            return;
+        };
+        let (id, db) = (self.key.connection_id.clone(), self.key.database.clone());
+        self.failed = None;
+        self.running = Some(Instant::now());
+        self.explaining = Some(mode);
+        cx.notify();
+        let at = now_ms();
+        let task = state.backend.explain(&id, &db, &sql, mode);
+        self.cancel = task.cancel_handle();
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.finish_explain(sql, mode, at, result, cx)
+            })
+            .ok();
+        }));
+    }
+
+    fn finish_explain(
+        &mut self,
+        sql: String,
+        mode: ExplainMode,
+        at: f64,
+        result: Result<Explained, CmdError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.running = None;
+        self.explaining = None;
+        super::transactions::report(&self.key, &result, cx);
+        // The Output log and the history get what was sent.
+        let sent = explain_sql(&sql, mode).unwrap_or(sql);
+        let explained = match result {
+            Ok(explained) => explained,
+            Err(err) => {
+                let error = RunError::from_cmd(&err, &sent);
+                self.fail_with(sent, at, now_ms() - at, error, cx);
+                return;
+            }
+        };
+        let Some(state) = AppState::try_global(cx).cloned() else {
+            return;
+        };
+        let mut entry = self.base_entry(&sent, at);
+        entry.ms = explained.ms as f64;
+        entry.note = Some(plan_note(&explained));
+        self.runs += 1;
+        self.plan = Some(ConsolePlan {
+            explained: Arc::new(explained),
+            sql: sent,
+            run: self.runs,
+        });
+        self.view = ResultView::Plan;
+        let id = self.key.connection_id.clone();
+        let tab = self.tab_id.clone();
+        state.workspaces.update(cx, |w, cx| {
+            w.log(&id, entry, None, true, cx);
+            w.set_bottom_view(Some(tab), cx);
+        });
+        state
+            .layout
+            .update(cx, |l, cx| l.set_open(PanelKind::Bottom, true, cx));
+        cx.notify();
+    }
+
     fn base_entry(&self, sql: &str, at: f64) -> OutputEntry {
         OutputEntry {
             sql: sql.to_owned(),
@@ -270,6 +458,7 @@ impl Console {
                     entry.rows = Some(res.rows.len() as f64);
                     entry.truncated = res.truncated;
                     self.runs += 1;
+                    self.view = ResultView::Rows;
                     self.result = Some(ConsoleResult {
                         sql: sql.clone(),
                         ms: res.ms,
@@ -456,6 +645,21 @@ impl Console {
         }
         cx.notify();
     }
+}
+
+/// The Output log's outcome for a plan: `plan with 7 nodes in 12 ms`, and
+/// for EXPLAIN ANALYZE that its changes were rolled back.
+pub fn plan_note(e: &Explained) -> String {
+    let n = e.plan.nodes.len();
+    let mut note = format!(
+        "plan with {n} node{} in {} ms",
+        if n == 1 { "" } else { "s" },
+        e.ms
+    );
+    if e.rolled_back {
+        note.push_str("; ran in a transaction that was rolled back");
+    }
+    note
 }
 
 /// `/^\s*(create|drop|alter)\b/i`: the statement may have changed the tree.

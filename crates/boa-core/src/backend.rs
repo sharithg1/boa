@@ -34,6 +34,7 @@
 use crate::connections::{self, ConnConfig, DbKind, SavedConnection};
 use crate::edits::{ApplyOutcome, EditStatement};
 use crate::error::{CmdError, CmdResult, UNREACHABLE};
+use crate::explain::{ExplainMode, Explained};
 use crate::grid::csv::{CsvDelimiter, CsvOptions as GridCsvOptions, to_csv};
 use crate::history::{self, History};
 use crate::pg::{
@@ -531,6 +532,34 @@ impl Backend {
                 i.pg.query_with(&id, &database, &sql, limit, offset, &handle)
                     .await
             };
+            i.watch(&id, &database, &r);
+            r
+        })
+        .with_cancel(cancel)
+    }
+
+    /// EXPLAIN (or EXPLAIN ANALYZE, always rolled back) of one statement,
+    /// parsed; Postgres only (code `unsupported` elsewhere). Waits for the
+    /// session like [`Self::run_query`]; cancel it with its
+    /// [`BackendTask::cancel_handle`]. See `Pg::explain_with`.
+    pub fn explain(
+        &self,
+        id: &str,
+        database: &str,
+        sql: &str,
+        mode: ExplainMode,
+    ) -> BackendTask<Explained> {
+        let (id, database, sql) = (id.to_owned(), database.to_owned(), sql.to_owned());
+        let cancel = CancelHandle::new();
+        let handle = cancel.clone();
+        self.spawn(move |i| async move {
+            if i.is_redis(&id) || i.is_snowflake(&id) {
+                return Err(CmdError::code(
+                    "unsupported",
+                    "Query plans are only available for PostgreSQL connections",
+                ));
+            }
+            let r = i.pg.explain_with(&id, &database, &sql, mode, &handle).await;
             i.watch(&id, &database, &r);
             r
         })

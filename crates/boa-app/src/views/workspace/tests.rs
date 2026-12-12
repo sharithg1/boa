@@ -517,3 +517,218 @@ fn live_table_tabs_load_their_first_page(cx: &mut TestAppContext) {
     let grid = vcx.update(|_, cx| root.read(cx).workspace().read(cx).grid_of(&table));
     assert!(grid.is_some(), "the table tab has its grid");
 }
+
+// ── Explain (live) ────────────────────────────────────────────────────────
+
+#[gpui::test]
+fn live_explain_shows_the_plan_in_the_result_tab(cx: &mut TestAppContext) {
+    use crate::models::console::ResultView;
+    let Some((_dir, root, mut vcx, key)) = live_window(cx, "live-explain") else {
+        return;
+    };
+    let console = live_console(
+        &mut vcx,
+        &key,
+        "select c.country, count(*)\nfrom public.customers c\njoin public.orders o on o.customer_id = c.id\ngroup by 1;",
+    );
+    // ⌘⇧E: plain EXPLAIN of the statement under the caret.
+    vcx.simulate_keystrokes("cmd-shift-e");
+    wait_until(&mut vcx, "the plan", |vcx| {
+        vcx.update(|_, cx| console.read(cx).plan.is_some())
+    });
+    draw(&mut vcx);
+    let (view, analyzed, rolled_back, sent) = vcx.update(|_, cx| {
+        let c = console.read(cx);
+        let plan = c.plan.as_ref().unwrap();
+        (
+            c.view(),
+            plan.explained.plan.analyzed,
+            plan.explained.rolled_back,
+            plan.sql.clone(),
+        )
+    });
+    assert_eq!(view, ResultView::Plan);
+    assert!(!analyzed && !rolled_back);
+    assert!(
+        sent.starts_with("EXPLAIN (FORMAT JSON, VERBOSE, COSTS, SETTINGS) select c.country"),
+        "{sent}"
+    );
+    let tab_id = vcx.update(|_, cx| console.read(cx).tab_id.clone());
+    let bottom = vcx.update(|_, cx| root.read(cx).bottom_panel().clone());
+    assert_eq!(
+        vcx.update(|_, cx| bottom.read(cx).view(cx)),
+        BottomView::Result(tab_id)
+    );
+    let plan_view = vcx.update(|_, cx| bottom.read(cx).plan_view().clone());
+    assert!(vcx.update(|_, cx| plan_view.read(cx).shown().is_some()));
+    let line = vcx.update(|_, cx| AppState::global(cx).workspaces.read(cx).output(LIVE)[0].clone());
+    let outcome = crate::views::bottom_panel::output_outcome(&line.entry);
+    assert!(outcome.starts_with("plan with "), "{outcome}");
+    assert_eq!(line.entry.sql, sent);
+
+    // Running it shows the rows; the plan stays, a switch away.
+    arm_and_run(&mut vcx);
+    wait_until(&mut vcx, "the rows", |vcx| {
+        vcx.update(|_, cx| console.read(cx).result.is_some())
+    });
+    assert_eq!(
+        vcx.update(|_, cx| console.read(cx).view()),
+        ResultView::Rows
+    );
+    assert!(vcx.update(|_, cx| console.read(cx).plan.is_some()));
+    vcx.update(|_, cx| console.update(cx, |c, cx| c.set_view(ResultView::Plan, cx)));
+    draw(&mut vcx);
+
+    // ⌘⌥⇧E: EXPLAIN ANALYZE, measured and rolled back.
+    vcx.simulate_keystrokes("cmd-alt-shift-e");
+    wait_until(&mut vcx, "the analyzed plan", |vcx| {
+        vcx.update(|_, cx| {
+            console
+                .read(cx)
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.explained.plan.analyzed)
+        })
+    });
+    draw(&mut vcx);
+    let (rolled_back, shown_run, run) = vcx.update(|_, cx| {
+        let plan = console.read(cx).plan.clone().unwrap();
+        (
+            plan.explained.rolled_back,
+            plan_view.read(cx).shown().map(|(_, run)| run),
+            plan.run,
+        )
+    });
+    assert!(rolled_back);
+    assert_eq!(shown_run, Some(run), "the viewer shows the new plan");
+    let line = vcx.update(|_, cx| AppState::global(cx).workspaces.read(cx).output(LIVE)[0].clone());
+    assert!(
+        crate::views::bottom_panel::output_outcome(&line.entry).ends_with("rolled back"),
+        "{line:?}"
+    );
+
+    // Closing the tab drops both.
+    vcx.update(|_, cx| console.update(cx, |c, cx| c.close_result(cx)));
+    assert!(!vcx.update(|_, cx| console.read(cx).has_output()));
+}
+
+#[gpui::test]
+fn live_explain_analyze_of_a_destructive_statement_asks_first(cx: &mut TestAppContext) {
+    use crate::models::console::ConsoleEvent;
+    let Some((_dir, _root, mut vcx, key)) = live_window(cx, "live-explain-guard") else {
+        return;
+    };
+    let backend = vcx.update(|_, cx| AppState::global(cx).backend.clone());
+    for sql in [
+        "create schema if not exists boa_explain_ui",
+        "create table if not exists boa_explain_ui.t (id int)",
+        "truncate boa_explain_ui.t",
+        "insert into boa_explain_ui.t select generate_series(1, 10)",
+    ] {
+        await_task(
+            &mut vcx,
+            backend.run_query(&key.connection_id, &key.database, sql, 10, 0),
+        )
+        .unwrap();
+    }
+    let console = live_console(&mut vcx, &key, "delete from boa_explain_ui.t");
+    let asked: Rc<RefCell<Vec<ConsoleEvent>>> = Rc::default();
+    let _sub = vcx.update(|_, cx| {
+        let asked = asked.clone();
+        cx.subscribe(&console, move |_, e: &ConsoleEvent, _| {
+            asked.borrow_mut().push(e.clone())
+        })
+    });
+    // Plain EXPLAIN plans only: no question.
+    vcx.simulate_keystrokes("cmd-shift-e");
+    wait_until(&mut vcx, "the plan", |vcx| {
+        vcx.update(|_, cx| console.read(cx).plan.is_some())
+    });
+    assert!(asked.borrow().is_empty());
+    // EXPLAIN ANALYZE would run the DELETE without a WHERE: asks.
+    vcx.simulate_keystrokes("cmd-alt-shift-e");
+    wait_until(&mut vcx, "the question", |_| !asked.borrow().is_empty());
+    draw(&mut vcx);
+    let ConsoleEvent::ConfirmExplain { sql, mode, .. } = asked.borrow()[0].clone() else {
+        panic!("{:?}", asked.borrow());
+    };
+    assert_eq!(sql, "delete from boa_explain_ui.t");
+    assert_eq!(mode, boa_core::explain::ExplainMode::Analyze);
+    assert!(vcx.update(gpui_component::WindowExt::has_active_dialog));
+    // Enter is Cancel in the guard dialog: nothing runs.
+    vcx.simulate_keystrokes("enter");
+    draw(&mut vcx);
+    assert!(!vcx.update(gpui_component::WindowExt::has_active_dialog));
+    assert!(vcx.update(|_, cx| console.read(cx).running.is_none()));
+    // Confirmed: it runs, measured, and is rolled back.
+    vcx.update(|_, cx| console.update(cx, |c, cx| c.execute_explain(sql.clone(), mode, cx)));
+    wait_until(&mut vcx, "the analyzed plan", |vcx| {
+        vcx.update(|_, cx| {
+            console
+                .read(cx)
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.explained.plan.analyzed)
+        })
+    });
+    let deleted = vcx.update(|_, cx| {
+        let plan = console.read(cx).plan.clone().unwrap();
+        plan.explained
+            .plan
+            .nodes
+            .iter()
+            .find_map(|n| n.actual.filter(|_| n.node_type == "Seq Scan"))
+            .map(|a| a.rows)
+    });
+    assert_eq!(deleted, Some(10.), "the DELETE ran");
+    let left = await_task(
+        &mut vcx,
+        backend.run_query(
+            &key.connection_id,
+            &key.database,
+            "select count(*)::text from boa_explain_ui.t",
+            10,
+            0,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        left.rows[0][0].as_deref(),
+        Some("10"),
+        "and was rolled back"
+    );
+    await_task(
+        &mut vcx,
+        backend.run_query(
+            &key.connection_id,
+            &key.database,
+            "drop schema boa_explain_ui cascade",
+            10,
+            0,
+        ),
+    )
+    .unwrap();
+}
+
+#[gpui::test]
+fn live_explain_refuses_several_statements(cx: &mut TestAppContext) {
+    let Some((_dir, _root, mut vcx, key)) = live_window(cx, "live-explain-refuse") else {
+        return;
+    };
+    let console = live_console(&mut vcx, &key, "select 1;\nselect 2;");
+    vcx.simulate_keystrokes("cmd-a");
+    draw(&mut vcx);
+    vcx.simulate_keystrokes("cmd-shift-e");
+    wait_until(&mut vcx, "the refusal", |vcx| {
+        vcx.update(|_, cx| console.read(cx).failed.is_some())
+    });
+    let failed = vcx.update(|_, cx| console.read(cx).failed.clone()).unwrap();
+    assert!(
+        failed
+            .message
+            .starts_with("Explain one statement at a time"),
+        "{}",
+        failed.message
+    );
+    assert!(vcx.update(|_, cx| console.read(cx).plan.is_none()));
+}

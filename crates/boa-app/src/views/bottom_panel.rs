@@ -5,6 +5,10 @@
 //! Resizable from its top edge (the root view applies the height, prefs
 //! `bottomHeight`, and the handle).
 //!
+//! A console with a plan (Explain) shows it in the same tab instead
+//! ([`PlanView`]); with both rows and a plan, a Rows / Plan switch in the
+//! header picks one (the newer is shown first).
+//!
 //! The grid is a pure view: it gets the shown console's page through
 //! [`ResultGrid::set_content`] and asks for other pages with
 //! [`GridEvent::PageRequested`], which the console fetches.
@@ -25,12 +29,13 @@ use super::ActiveDb;
 use super::chrome::{IconName, icon, icon_button};
 use super::csv_export::{MenuSource, export_menu};
 use super::pager::{PagerState, pager};
+use super::plan_view::PlanView;
 use super::query_history::{copy_sql, sql_runs, sql_text};
 use super::run_progress::run_bar;
 use super::selectable::{copy_text, error_text, focus_on_press, selectable};
 use crate::app_state::AppState;
 use crate::grid::{GridContent, GridEvent, ResultGrid};
-use crate::models::console::Console;
+use crate::models::console::{Console, ResultView};
 use crate::models::layout::PanelKind;
 use crate::models::workspaces::{OutputLine, Workspaces};
 use crate::theme::{self, ActivePalette as _};
@@ -55,6 +60,7 @@ pub enum BottomView {
 pub struct BottomPanel {
     workspaces: Entity<Workspaces>,
     grid: Entity<ResultGrid>,
+    plan_view: Entity<PlanView>,
     /// (console, run, offset) the grid shows.
     shown: Option<(EntityId, u64, usize)>,
     log_scroll: ScrollHandle,
@@ -76,6 +82,7 @@ impl BottomPanel {
             grid.set_toolbar_visible(false, cx);
             grid
         });
+        let plan_view = cx.new(PlanView::new);
         let exports = AppState::global(cx).exports.clone();
         let subscriptions = vec![
             cx.observe(&workspaces, |this, _, cx| this.sync(cx)),
@@ -92,6 +99,7 @@ impl BottomPanel {
         let mut this = Self {
             workspaces,
             grid,
+            plan_view,
             shown: None,
             log_scroll: ScrollHandle::new(),
             log_len: 0,
@@ -105,6 +113,11 @@ impl BottomPanel {
 
     pub fn grid(&self) -> &Entity<ResultGrid> {
         &self.grid
+    }
+
+    /// The plan viewer (shows the shown console's plan).
+    pub fn plan_view(&self) -> &Entity<PlanView> {
+        &self.plan_view
     }
 
     /// The (console, run, offset) whose page the grid shows.
@@ -128,6 +141,17 @@ impl BottomPanel {
     fn sync(&mut self, cx: &mut Context<Self>) {
         match self.shown_console(cx) {
             Some(console) => {
+                let plan = {
+                    let c = console.read(cx);
+                    (c.view() == ResultView::Plan)
+                        .then(|| c.plan.clone())
+                        .flatten()
+                };
+                if let Some(plan) = plan {
+                    let key = (console.entity_id(), plan.run);
+                    self.plan_view
+                        .update(cx, |v, cx| v.set_plan(key, plan.explained, cx));
+                }
                 let c = console.read(cx);
                 let running = c.running.is_some();
                 if let Some(r) = c.result.clone() {
@@ -568,13 +592,25 @@ impl Render for BottomPanel {
             cx,
         )
         .on_click(cx.listener(|this, _, _, cx| this.select(None, cx)));
+        // Rows / Plan, when the console has both.
+        let switch = current.clone().and_then(|console| {
+            let c = console.read(cx);
+            let view = c.view();
+            (c.result.is_some() && c.plan.is_some()).then(|| view_switch(&console, view, cx))
+        });
         let shown_id = current.as_ref().map(|c| c.entity_id());
         let tabs = result_tabs.into_iter().filter_map(|tab| {
             let console = tab.console()?.clone();
             let c = console.read(cx);
             let selected = shown_id == Some(console.entity_id());
             let running = c.running.is_some();
-            let sql = c.result.as_ref().map(|r| r.sql.clone()).unwrap_or_default();
+            let plan_shown = c.view() == ResultView::Plan;
+            let sql = if plan_shown {
+                c.plan.as_ref().map(|r| r.sql.clone())
+            } else {
+                c.result.as_ref().map(|r| r.sql.clone())
+            }
+            .unwrap_or_default();
             let group: SharedString = format!("bottom-tab-{}", tab.id).into();
             let (hover_bg, body) = (p.hover_strong, p.body);
             let icon = if running {
@@ -583,9 +619,13 @@ impl Render for BottomPanel {
                     .color(p.status_run)
                     .into_any_element()
             } else {
-                gpui_component::Icon::new(IconName::Table2)
-                    .size(px(14.))
-                    .into_any_element()
+                gpui_component::Icon::new(if plan_shown {
+                    IconName::ListTree
+                } else {
+                    IconName::Table2
+                })
+                .size(px(14.))
+                .into_any_element()
             };
             let (select_id, close_console, middle_console) =
                 (tab.id.clone(), console.clone(), console.clone());
@@ -632,28 +672,48 @@ impl Render for BottomPanel {
                 ),
             )
         });
-        let shown = current.as_ref().and_then(|console| {
+        let plan_shown = current
+            .as_ref()
+            .is_some_and(|c| c.read(cx).view() == ResultView::Plan);
+        let plan_source = current.as_ref().filter(|_| plan_shown).and_then(|console| {
             let c = console.read(cx);
-            let r = c.result.as_ref()?;
+            let plan = c.plan.as_ref()?;
             let connection = active
                 .as_ref()
                 .map(|a| format!(" [{}]", a.connection))
                 .unwrap_or_default();
-            let limit = if r.result.truncated && !r.result.pageable {
-                " · row limit reached"
-            } else {
-                ""
-            };
-            let source = format!("{}{connection} · {} ms{limit}", c.title, r.ms);
-            let state = r.result.pageable.then(|| PagerState {
-                offset: r.offset,
-                count: r.result.rows.len(),
-                page_size: r.page_size,
-                more: r.result.truncated,
-                busy: c.running.is_some(),
-            });
-            Some((source, state, console.clone()))
+            Some(format!(
+                "{}{connection} · {} · {} ms",
+                c.title,
+                plan.explained.mode.title(),
+                plan.explained.ms
+            ))
         });
+        let shown = current
+            .as_ref()
+            .filter(|_| !plan_shown)
+            .and_then(|console| {
+                let c = console.read(cx);
+                let r = c.result.as_ref()?;
+                let connection = active
+                    .as_ref()
+                    .map(|a| format!(" [{}]", a.connection))
+                    .unwrap_or_default();
+                let limit = if r.result.truncated && !r.result.pageable {
+                    " · row limit reached"
+                } else {
+                    ""
+                };
+                let source = format!("{}{connection} · {} ms{limit}", c.title, r.ms);
+                let state = r.result.pageable.then(|| PagerState {
+                    offset: r.offset,
+                    count: r.result.rows.len(),
+                    page_size: r.page_size,
+                    more: r.result.truncated,
+                    busy: c.running.is_some(),
+                });
+                Some((source, state, console.clone()))
+            });
         let (source, pager_el) = match shown {
             Some((source, state, console)) => {
                 let pager_el = state.and_then(|s| {
@@ -668,10 +728,10 @@ impl Render for BottomPanel {
                 });
                 (Some(source), pager_el)
             }
-            None => (None, None),
+            None => (plan_source, None),
         };
-        // CsvExport.tsx ExportMenu, tied to the result's tab.
-        let export_el = current.as_ref().map(|console| {
+        // CsvExport.tsx ExportMenu, tied to the result's tab (rows only).
+        let export_el = current.as_ref().filter(|_| !plan_shown).map(|console| {
             let c = console.read(cx);
             export_menu(
                 "bottom-export",
@@ -716,6 +776,7 @@ impl Render for BottomPanel {
                     .children(tabs),
             )
             .child(div().flex_1().min_w(px(16.)))
+            .children(switch)
             .children(source.map(|s| {
                 div()
                     .flex_none()
@@ -745,7 +806,13 @@ impl Render for BottomPanel {
                     },
                 ),
             );
-        let body = if current.is_some() {
+        let body = if plan_shown {
+            div()
+                .flex_1()
+                .min_h_0()
+                .child(self.plan_view.clone())
+                .into_any_element()
+        } else if current.is_some() {
             div()
                 .flex_1()
                 .min_h_0()
@@ -764,6 +831,47 @@ impl Render for BottomPanel {
             .child(header)
             .child(body)
     }
+}
+
+/// The Rows / Plan switch of a console that has both.
+fn view_switch(
+    console: &Entity<Console>,
+    view: ResultView,
+    cx: &mut Context<BottomPanel>,
+) -> gpui::AnyElement {
+    let p = cx.palette().clone();
+    let option = |id: &'static str, label: &'static str, this: ResultView| {
+        let selected = view == this;
+        let console = console.clone();
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .h(px(20.))
+            .px(px(8.))
+            .rounded(theme::radius::SM)
+            .text_size(theme::text::XS)
+            .text_color(if selected { p.body } else { p.quiet })
+            .when(selected, |d| d.bg(p.hover_strong))
+            .hover(|s| s.bg(p.hover).text_color(p.soft))
+            .cursor_pointer()
+            .on_click(cx.listener(move |panel, _, _, cx| {
+                console.update(cx, |c, cx| c.set_view(this, cx));
+                panel.sync(cx);
+            }))
+            .child(label)
+    };
+    div()
+        .flex()
+        .flex_none()
+        .mr(px(6.))
+        .p(px(2.))
+        .rounded(theme::radius::MD)
+        .border_1()
+        .border_color(p.border)
+        .child(option("bottom-view-rows", "Rows", ResultView::Rows))
+        .child(option("bottom-view-plan", "Plan", ResultView::Plan))
+        .into_any_element()
 }
 
 #[cfg(test)]

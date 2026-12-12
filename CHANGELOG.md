@@ -14,6 +14,10 @@ New shows it again).
 
 ## Unreleased
 
+### New
+
+- Explain a PostgreSQL console's statement with ⌘⇧E (Explain Plan) or ⌘⌥⇧E (Explain Analyze), from the console's Explain menu or the ⌘K palette: the plan opens in the result tab as a tree with the costly steps highlighted, estimated against actual rows, time, loops and buffers, details of the selected step, and the text plan to copy. Explain Analyze runs the statement in a transaction that is rolled back, and asks first for destructive statements.
+
 ### Fixed
 
 - Scrolling a table sideways past its last column no longer pulls the column headers away from the data.

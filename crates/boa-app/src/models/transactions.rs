@@ -63,6 +63,12 @@ impl TxOutcome for ApplyOutcome {
     }
 }
 
+impl TxOutcome for boa_core::explain::Explained {
+    fn tx_state(&self) -> Option<TxState> {
+        Some(self.tx)
+    }
+}
+
 impl TxOutcome for () {
     fn tx_state(&self) -> Option<TxState> {
         None

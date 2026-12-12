@@ -120,7 +120,7 @@ impl Default for CompleteOptions {
 // --- lexer ------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TokType {
+pub(super) enum TokType {
     Word,
     Ident,
     String,
@@ -131,17 +131,17 @@ enum TokType {
 }
 
 #[derive(Debug, Clone)]
-struct Tok<'a> {
-    ty: TokType,
-    start: usize,
-    end: usize,
+pub(super) struct Tok<'a> {
+    pub(super) ty: TokType,
+    pub(super) start: usize,
+    pub(super) end: usize,
     /// Lower-cased word, unquoted identifier, or the punctuation character.
-    name: Cow<'a, str>,
+    pub(super) name: Cow<'a, str>,
     /// Unterminated, or a line comment: a caret at `end` is still inside.
-    open: bool,
+    pub(super) open: bool,
 }
 
-fn lex(sql: &str) -> Vec<Tok<'_>> {
+pub(super) fn lex(sql: &str) -> Vec<Tok<'_>> {
     let b = sql.as_bytes();
     let n = b.len();
     let at = |k: usize| b.get(k).copied().unwrap_or(0);
@@ -302,20 +302,20 @@ fn lex(sql: &str) -> Vec<Tok<'_>> {
     out
 }
 
-fn is_name(t: Option<&Tok<'_>>) -> bool {
+pub(super) fn is_name(t: Option<&Tok<'_>>) -> bool {
     t.is_some_and(|t| t.ty == TokType::Ident || (t.ty == TokType::Word && !is_keyword(&t.name)))
 }
-fn is_punct(t: Option<&Tok<'_>>, ch: &str) -> bool {
+pub(super) fn is_punct(t: Option<&Tok<'_>>, ch: &str) -> bool {
     t.is_some_and(|t| t.ty == TokType::Punct && t.name == ch)
 }
-fn is_word(t: Option<&Tok<'_>>, ws: &[&str]) -> bool {
+pub(super) fn is_word(t: Option<&Tok<'_>>, ws: &[&str]) -> bool {
     t.is_some_and(|t| t.ty == TokType::Word && ws.contains(&t.name.as_ref()))
 }
-fn is_name_or_word(t: Option<&Tok<'_>>) -> bool {
+pub(super) fn is_name_or_word(t: Option<&Tok<'_>>) -> bool {
     t.is_some_and(|t| matches!(t.ty, TokType::Ident | TokType::Word))
 }
 /// `toks[k]` for a possibly negative `k`.
-fn get<'t, 'a>(toks: &'t [Tok<'a>], k: isize) -> Option<&'t Tok<'a>> {
+pub(super) fn get<'t, 'a>(toks: &'t [Tok<'a>], k: isize) -> Option<&'t Tok<'a>> {
     usize::try_from(k).ok().and_then(|k| toks.get(k))
 }
 
@@ -499,25 +499,41 @@ const EXPR_END: &[&str] = &[
 // --- scope ------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-struct Ref<'s> {
+pub(super) struct Ref<'s> {
     /// Table name as written (lower-cased).
-    name: String,
-    alias: Option<String>,
-    schema: Option<&'s str>,
-    table: Option<&'s Table>,
+    pub(super) name: String,
+    pub(super) alias: Option<String>,
+    pub(super) schema: Option<&'s str>,
+    pub(super) table: Option<&'s Table>,
     /// INSERT INTO target.
-    insert: bool,
+    pub(super) insert: bool,
     /// Index (in the statement's tokens) of the last token of the reference; -1: none.
-    end_tok: isize,
+    pub(super) end_tok: isize,
+    /// The tokens of the dotted name (`schema`, `.`, `table`): their indices
+    /// in the statement, name parts only, first to last.
+    pub(super) parts: Vec<usize>,
+    /// The alias token's index.
+    pub(super) alias_tok: Option<usize>,
+    /// The keyword that opened the clause (`from`, `join`, `into`, …).
+    pub(super) clause: String,
+    /// A one-part name that names a CTE of the statement.
+    pub(super) cte: bool,
 }
 
-struct Catalog<'s> {
-    schemas: &'s [Schema],
-    search_path: &'s [String],
-    default_schema: Option<&'s str>,
+/// A CTE (`WITH name AS (…)`): its name and the name token's index.
+#[derive(Debug, Clone)]
+pub(super) struct Cte {
+    pub(super) name: String,
+    pub(super) tok: usize,
 }
 
-fn find_table<'s>(cat: &Catalog<'s>, parts: &[String]) -> Option<(&'s str, &'s Table)> {
+pub(super) struct Catalog<'s> {
+    pub(super) schemas: &'s [Schema],
+    pub(super) search_path: &'s [String],
+    pub(super) default_schema: Option<&'s str>,
+}
+
+pub(super) fn find_table<'s>(cat: &Catalog<'s>, parts: &[String]) -> Option<(&'s str, &'s Table)> {
     let name = parts.last()?;
     let look = |s: &'s Schema| {
         s.tables
@@ -546,24 +562,104 @@ fn find_table<'s>(cat: &Catalog<'s>, parts: &[String]) -> Option<(&'s str, &'s T
     cat.schemas.iter().find_map(look)
 }
 
+/// The index of the `)` closing the `(` at `open`, if it is closed.
+pub(super) fn closing_paren(stmt: &[Tok<'_>], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, t) in stmt.iter().enumerate().skip(open) {
+        if is_punct(Some(t), "(") {
+            depth += 1;
+        } else if is_punct(Some(t), ")") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// For each token, the index of the innermost `(` it is inside.
+pub(super) fn enclosing_parens(stmt: &[Tok<'_>]) -> Vec<Option<usize>> {
+    let mut stack: Vec<usize> = Vec::new();
+    let mut out = Vec::with_capacity(stmt.len());
+    for (i, t) in stmt.iter().enumerate() {
+        if is_punct(Some(t), ")") {
+            stack.pop();
+        }
+        out.push(stack.last().copied());
+        if is_punct(Some(t), "(") {
+            stack.push(i);
+        }
+    }
+    out
+}
+
+/// A CTE's name token at `k`: `name [(columns)] AS [NOT] [MATERIALIZED] (`
+/// after WITH, RECURSIVE or a comma.
+fn is_cte_name(stmt: &[Tok<'_>], k: usize) -> bool {
+    let ki = k as isize;
+    if !is_name(stmt.get(k))
+        || !(is_word(get(stmt, ki - 1), &["with", "recursive"]) || is_punct(get(stmt, ki - 1), ","))
+    {
+        return false;
+    }
+    let mut j = k + 1;
+    if is_punct(stmt.get(j), "(") {
+        match closing_paren(stmt, j) {
+            Some(close) => j = close + 1,
+            None => return false,
+        }
+    }
+    if !is_word(stmt.get(j), &["as"]) {
+        return false;
+    }
+    j += 1;
+    if is_word(stmt.get(j), &["not"]) {
+        j += 1;
+    }
+    if is_word(stmt.get(j), &["materialized"]) {
+        j += 1;
+    }
+    is_punct(stmt.get(j), "(")
+}
+
+/// Whether the table-clause keyword at `k` really opens table references:
+/// not `IS [NOT] DISTINCT FROM`, and not the `FROM` of a function's
+/// arguments (`extract(epoch from x)`, `substring(s from 2)`), only of a
+/// subquery's parenthesis.
+fn opens_tables(stmt: &[Tok<'_>], parens: &[Option<usize>], k: usize) -> bool {
+    let t = &stmt[k];
+    let before = get(stmt, k as isize - 1);
+    if t.name == "from" && is_word(before, &["distinct"]) {
+        return false;
+    }
+    // `FOR [NO KEY] UPDATE OF t`, `ON CONFLICT … DO UPDATE SET`.
+    if t.name == "update" && is_word(before, &["for", "do", "key"]) {
+        return false;
+    }
+    match parens[k] {
+        None => true,
+        Some(p) => is_word(stmt.get(p + 1), &["select", "with", "values"]),
+    }
+}
+
 /// Tables (with aliases) and CTE names the statement refers to, anywhere in it.
-fn scope<'s>(stmt: &[Tok<'_>], cat: &Catalog<'s>) -> (Vec<Ref<'s>>, Vec<String>) {
+pub(super) fn scope<'s>(stmt: &[Tok<'_>], cat: &Catalog<'s>) -> (Vec<Ref<'s>>, Vec<Cte>) {
     let mut refs = Vec::new();
-    let mut ctes: Vec<String> = Vec::new();
+    let ctes: Vec<Cte> = (0..stmt.len())
+        .filter(|&k| is_cte_name(stmt, k))
+        .map(|k| Cte {
+            name: stmt[k].name.to_string(),
+            tok: k,
+        })
+        .collect();
+    let parens = enclosing_parens(stmt);
     for k in 0..stmt.len() {
         let t = &stmt[k];
-        let ki = k as isize;
-        // name AS ( … ) after WITH / RECURSIVE / a comma
-        if is_name(Some(t))
-            && is_word(stmt.get(k + 1), &["as"])
-            && is_punct(stmt.get(k + 2), "(")
-            && (is_word(get(stmt, ki - 1), &["with", "recursive"])
-                || is_punct(get(stmt, ki - 1), ","))
+        if t.ty != TokType::Word
+            || !TABLE_CLAUSE.contains(&t.name.as_ref())
+            || !opens_tables(stmt, &parens, k)
         {
-            ctes.push(t.name.to_string());
-            continue;
-        }
-        if t.ty != TokType::Word || !TABLE_CLAUSE.contains(&t.name.as_ref()) {
             continue;
         }
         let mut j = k + 1;
@@ -575,13 +671,16 @@ fn scope<'s>(stmt: &[Tok<'_>], cat: &Catalog<'s>) -> (Vec<Ref<'s>>, Vec<String>)
                 break;
             }
             let mut parts = vec![stmt[j].name.to_string()];
+            let mut part_toks = vec![j];
             while is_punct(stmt.get(j + 1), ".") && is_name(stmt.get(j + 2)) {
                 parts.push(stmt[j + 2].name.to_string());
+                part_toks.push(j + 2);
                 j += 2;
             }
             let mut end_tok = j as isize;
             j += 1;
             let mut alias = None;
+            let mut alias_tok = None;
             if is_word(stmt.get(j), &["as"]) {
                 j += 1;
             }
@@ -590,14 +689,12 @@ fn scope<'s>(stmt: &[Tok<'_>], cat: &Catalog<'s>) -> (Vec<Ref<'s>>, Vec<String>)
                 && !is_punct(stmt.get(j + 1), "(")
             {
                 alias = Some(stmt[j].name.to_string());
+                alias_tok = Some(j);
                 end_tok = j as isize;
                 j += 1;
             }
-            let hit = if parts.len() == 1 && ctes.contains(&parts[0]) {
-                None
-            } else {
-                find_table(cat, &parts)
-            };
+            let cte = parts.len() == 1 && ctes.iter().any(|c| c.name == parts[0]);
+            let hit = if cte { None } else { find_table(cat, &parts) };
             refs.push(Ref {
                 name: parts.pop().unwrap_or_default(),
                 alias,
@@ -605,6 +702,10 @@ fn scope<'s>(stmt: &[Tok<'_>], cat: &Catalog<'s>) -> (Vec<Ref<'s>>, Vec<String>)
                 table: hit.map(|h| h.1),
                 insert: t.name == "into",
                 end_tok,
+                parts: part_toks,
+                alias_tok,
+                clause: t.name.to_string(),
+                cte,
             });
             if t.name == "from" && is_punct(stmt.get(j), ",") {
                 j += 1;
@@ -898,6 +999,7 @@ pub fn complete(
         Mode::Start => START.iter().for_each(|k| items.keyword(k, upper, 1.0)),
         Mode::Table => {
             for c in &ctes {
+                let c = &c.name;
                 items.simple(
                     c,
                     CompletionKind::Cte,

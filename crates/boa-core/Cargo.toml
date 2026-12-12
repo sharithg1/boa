@@ -29,6 +29,8 @@ snowflake-connector-rs = { version = "1.2", features = ["external-browser-sso"] 
 
 # Release versions in CHANGELOG.md and whats-new.json (state/whats_new.rs). MIT / Apache-2.0.
 semver = "1.0.28"
+# The console's find / replace (find.rs). MIT / Apache-2.0.
+regex = "1.13"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

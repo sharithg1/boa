@@ -20,6 +20,9 @@ New shows it again).
 - Explain a PostgreSQL console's statement with ⌘⇧E (Explain Plan) or ⌘⌥⇧E (Explain Analyze), from the console's Explain menu or the ⌘K palette: the plan opens in the result tab as a tree with the costly steps highlighted, estimated against actual rows, time, loops and buffers, details of the selected step, and the text plan to copy. Explain Analyze runs the statement in a transaction that is rolled back, and asks first for destructive statements. Running an `EXPLAIN` or `EXPLAIN ANALYZE` you typed with ⌘↵ opens the same view, rolled back the same way (add your own `FORMAT` to get the server's output as rows instead).
 - Reformat SQL (⌥⌘L, the console toolbar, the right-click menu or ⌘K) lays out the selection, or the whole console, one clause per line with indented subqueries, as a single edit that ⌘Z undoes. Strings, quoted names, comments and function bodies are left exactly as they are. Settings → SQL formatting picks the keyword case and the indent.
 - The console's right-click menu shows each item's shortcut and adds Execute and Reformat SQL to Cut, Copy, Paste and Select All.
+- Consoles have find and replace: Cmd+F finds, Cmd+R (or Cmd+Option+F) replaces, Cmd+G and Cmd+Shift+G go to the next and previous match, with match case, whole words and regular expressions; Replace All is a single undo.
+- Cmd+B or Cmd+click on a name in a SQL console goes to its declaration: an alias or CTE jumps to where the statement defines it, and a table, view or column is shown in the Database Explorer and its table opens.
+- SQL consoles underline tables and columns that the loaded catalog doesn't have, with the reason on hover, highlight the other uses of the name under the caret, and rename an alias or CTE in place with Shift+F6.
 
 ### Fixed
 

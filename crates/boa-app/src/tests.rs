@@ -654,3 +654,103 @@ fn config_dir_env_overrides_the_default(cx: &mut TestAppContext) {
         );
     }
 }
+
+/// The active console's editor.
+fn console_editor(
+    root: &Entity<RootView>,
+    vcx: &mut VisualTestContext,
+) -> Entity<crate::editor::SqlEditor> {
+    vcx.update(|_, cx| root.read(cx).workspace().read(cx).editor(cx).unwrap())
+}
+
+#[gpui::test]
+fn the_palette_opens_the_consoles_find_bar(cx: &mut TestAppContext) {
+    let dir = TempDir::new("palette-find");
+    init(cx, dir.path());
+    let (root, mut vcx) = open_main(cx);
+    let editor = console_editor(&root, &mut vcx);
+    vcx.simulate_keystrokes("cmd-k");
+    settle(&mut vcx);
+    vcx.simulate_input("find");
+    settle(&mut vcx);
+    let listed = vcx.update(|_, cx| root.read(cx).palette().unwrap().read(cx).listed(cx));
+    assert_eq!(listed, ["Find in Console", "Replace in Console"]);
+    vcx.simulate_keystrokes("enter");
+    settle(&mut vcx);
+    assert!(vcx.update(|_, cx| editor.read(cx).find_open()));
+    // ⌘F in the console works the same, and Esc closes it.
+    vcx.simulate_keystrokes("escape");
+    settle(&mut vcx);
+    assert!(!vcx.update(|_, cx| editor.read(cx).find_open()));
+    vcx.simulate_keystrokes("cmd-f");
+    settle(&mut vcx);
+    assert!(vcx.update(|_, cx| editor.read(cx).find_open()));
+}
+
+#[gpui::test]
+fn cmd_b_on_a_table_reveals_it_in_the_explorer_and_opens_it(cx: &mut TestAppContext) {
+    use crate::models::catalogs::Catalog;
+    use crate::models::workspaces::TabKind;
+
+    let dir = TempDir::new("reveal");
+    init(cx, dir.path());
+    let (root, mut vcx) = open_main(cx);
+    let key = DbKey::new(FAKE_CONNECTION, "boa_dev");
+    vcx.update(|_, cx| {
+        let catalogs = AppState::global(cx).catalogs.clone();
+        catalogs.update(cx, |c, cx| {
+            c.catalogs.insert(
+                key.clone(),
+                Catalog {
+                    schema_names: vec!["public".into(), "billing".into()],
+                    schemas: std::sync::Arc::new(crate::editor::demo_schemas()),
+                    names_loaded: true,
+                    loaded: true,
+                    ..Catalog::default()
+                },
+            );
+            cx.notify();
+        });
+        // The explorer hidden: Go to Declaration shows it.
+        let layout = AppState::global(cx).layout.clone();
+        layout.update(cx, |l, cx| l.set_open(PanelKind::Sidebar, false, cx));
+    });
+    settle(&mut vcx);
+    let editor = console_editor(&root, &mut vcx);
+    let sql = "select o.total from orders o";
+    vcx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.set_text(sql, window, cx);
+            let at = sql.find("total").unwrap() + 2;
+            e.state().update(cx, |s, cx| {
+                s.set_selected_range(at..at, cx);
+                s.focus(window, cx);
+            });
+        })
+    });
+    settle(&mut vcx);
+    assert_eq!(
+        vcx.update(|_, cx| editor.read(cx).schemas().len()),
+        2,
+        "the console has the catalog"
+    );
+    vcx.simulate_keystrokes("cmd-b");
+    settle(&mut vcx);
+    assert!(layout_open(&mut vcx, PanelKind::Sidebar));
+    let sidebar = vcx.update(|_, cx| root.read(cx).sidebar().clone());
+    assert_eq!(
+        vcx.update(|_, cx| sidebar.read(cx).focused().map(str::to_owned)),
+        Some("fake/boa_dev/public/#table/orders/total".to_owned())
+    );
+    // The column's table opened as a preview tab.
+    let tab = vcx.update(|_, cx| {
+        let w = AppState::global(cx).workspaces.read(cx);
+        let ws = w.active_workspace().unwrap();
+        let id = ws.active_tab.clone().unwrap();
+        ws.tabs.iter().find(|t| t.id == id).unwrap().kind.clone()
+    });
+    assert!(matches!(
+        tab,
+        TabKind::Table { ref table, preview: true, .. } if table.as_str() == "orders"
+    ));
+}

@@ -18,6 +18,7 @@
 //! of rows stay fast. The width (prefs `sidebarWidth`, 200–480) and the
 //! resize handle on the right edge are applied by the root view.
 
+mod reveal;
 pub mod row;
 pub mod tree;
 

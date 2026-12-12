@@ -7,9 +7,11 @@
 //!   revealing it in the Database Explorer and opening the table. ⌘-hover
 //!   underlines what ⌘-click would follow (gpui-component's definition
 //!   provider).
+//! - **Hover**: a column shows its type (and constraints) and its table, a
+//!   table its kind and size ([`describe`]); a warning shows its message.
 //! - **Unresolved names**: tables and columns the loaded catalog doesn't
 //!   have get a warning squiggle (a text decoration) and their message on
-//!   hover (a hover provider), a moment after typing stops. Only where the
+//!   hover, a moment after typing stops. Only where the
 //!   catalog is loaded; never in Redis. (Not the editor's diagnostics: the
 //!   highlight theme paints their underline transparent.)
 //! - **Usages**: the other occurrences of the name under the caret, in its
@@ -23,7 +25,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use boa_core::sql::{
-    Definition, ResolveOptions, Target, definition_at, rename_ranges, unresolved, usages_at,
+    Definition, ResolveOptions, Target, definition_at, describe, rename_ranges, unresolved,
+    usages_at,
 };
 use gpui::{
     App, Context, Focusable as _, HighlightStyle, Task, UnderlineStyle, WeakEntity, Window, px,
@@ -64,30 +67,41 @@ pub(super) struct Nav {
 /// The warnings (byte range, message), shared with the hover provider.
 type SharedProblems = Rc<RefCell<Vec<(Range<usize>, String)>>>;
 
-/// Hovering a warning shows its message.
-struct Warnings(SharedProblems);
+/// The hover card: a warning's message, else what the name under the mouse
+/// is (a column's type, a table's size).
+struct Hover {
+    editor: WeakEntity<SqlEditor>,
+    problems: SharedProblems,
+}
 
-impl HoverProvider for Warnings {
+impl HoverProvider for Hover {
     fn hover(
         &self,
         text: &Rope,
         offset: usize,
         _: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> Task<anyhow::Result<Option<lsp_types::Hover>>> {
-        let hover = self
-            .0
+        let warning = self
+            .problems
             .borrow()
             .iter()
             .find(|(r, _)| r.start <= offset && offset < r.end)
-            .map(|(r, message)| lsp_types::Hover {
-                contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
-                    kind: lsp_types::MarkupKind::PlainText,
-                    value: message.clone(),
-                }),
-                range: Some(lsp_range(text, r.clone())),
-            });
-        Task::ready(Ok(hover))
+            .map(|(r, message)| (r.clone(), message.clone()));
+        // As in `Provider`: only the SqlEditor's own fields are read.
+        let card = warning.or_else(|| {
+            let editor = self.editor.upgrade()?;
+            let editor = editor.read(cx);
+            let def = editor.definition_in(&text.to_string(), offset)?;
+            Some((def.origin, describe(&def.target, &editor.schemas)?))
+        });
+        Task::ready(Ok(card.map(|(range, value)| lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::Markdown,
+                value,
+            }),
+            range: Some(lsp_range(text, range)),
+        })))
     }
 }
 
@@ -182,8 +196,11 @@ impl SqlEditor {
                 editor: editor.clone(),
                 hovered: hovered.clone(),
             }));
+            lsp.hover_provider = Some(Rc::new(Hover {
+                editor: editor.clone(),
+                problems,
+            }));
             lsp.show_document = Some(show_document(editor, hovered));
-            lsp.hover_provider = Some(Rc::new(Warnings(problems)));
             (
                 state.create_range_decorations_collection(Vec::new(), cx),
                 state.create_decorations_collection(Vec::new(), cx),

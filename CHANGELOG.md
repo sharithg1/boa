@@ -12,6 +12,12 @@ New shows it again).
 - A release can't be cut without a section for its version
   (`scripts/check-changelog.sh`).
 
+## Unreleased
+
+### Fixed
+
+- Scrolling a table sideways past its last column no longer pulls the column headers away from the data.
+
 ## 0.13.0 - 2026-12-11
 
 ### New

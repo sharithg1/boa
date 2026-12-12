@@ -15,7 +15,7 @@ use boa_core::model::{QueryResult, ResultColumn, Value};
 use boa_core::tx::TxState;
 use gpui::{
     AppContext as _, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Point,
-    TestAppContext, VisualTestContext, point, px, size,
+    ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 use gpui_component::Root;
 
@@ -427,6 +427,67 @@ fn column_resize_by_dragging_the_edge_clamps(cx: &mut TestAppContext) {
         assert_eq!(page.selection.active(), None);
         assert_eq!(page.sort(), None);
     });
+}
+
+/// Scrolling on past the right end (trackpad momentum) moves neither the
+/// rows nor the header. GPUI clamps the scroll offset only when it lays the
+/// list out, after the grid has placed its header, so the header must clamp
+/// it too or it slides off its columns.
+#[gpui::test]
+fn scrolling_past_the_right_edge_keeps_the_header_on_its_columns(cx: &mut TestAppContext) {
+    const COLS: usize = 30;
+    let wide = QueryResult {
+        columns: (0..COLS)
+            .map(|c| ResultColumn::new(format!("column_{c}"), "text"))
+            .collect(),
+        rows: (0..5)
+            .map(|r| (0..COLS).map(|c| s(&format!("r{r} c{c}"))).collect())
+            .collect(),
+        ..result(0)
+    };
+    let mut h = Harness::open_with(cx, content(wide, read_only()));
+    let at = h.cell_at(Cell::new(1, 0));
+    for _ in 0..3 {
+        h.cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(-400.), px(0.))),
+            touch_phase: TouchPhase::Moved,
+            ..ScrollEvent::default()
+        });
+        h.cx.run_until_parked();
+    }
+    // Far past the end: one more step than the content has room for.
+    h.cx.simulate_event(ScrollEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(-100_000.), px(0.))),
+        touch_phase: TouchPhase::Moved,
+        ..ScrollEvent::default()
+    });
+    h.cx.run_until_parked();
+    let last = COLS - 1;
+    let (cell_left, cell_width, viewport_right) = h.grid.update(&mut h.cx, |grid, _| {
+        let (bounds, offset) = grid.scroll_state();
+        let page = grid.page.as_ref().unwrap();
+        let left =
+            bounds.origin.x + offset.x + px(page.layout.numbers_width() + page.layout.start(last));
+        (left, px(page.layout.width(last)), bounds.right())
+    });
+    let header =
+        h.cx.debug_bounds("grid-header-29")
+            .expect("the last column's header is drawn");
+    // The rows stopped at the end…
+    assert!(
+        (f32::from(cell_left + cell_width) - f32::from(viewport_right)).abs() < 1.,
+        "last cell ends at {:?}, viewport at {viewport_right:?}",
+        cell_left + cell_width
+    );
+    // …and the header stopped with them (give or take the pixel snapping
+    // of fractional column widths; it overshot by 100 000 px).
+    assert!(
+        (f32::from(header.left()) - f32::from(cell_left)).abs() < 2.,
+        "header at {:?}, its column at {cell_left:?}",
+        header.left()
+    );
 }
 
 // ── Context menu and Copy as ──────────────────────────────────────────────

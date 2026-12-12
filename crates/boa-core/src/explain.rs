@@ -11,6 +11,8 @@
 //! lines, `->` arrows, detail lines) closely but not byte for byte; the raw
 //! JSON is kept for copying.
 
+use std::collections::HashMap;
+
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::Value;
@@ -77,12 +79,28 @@ pub(crate) fn leading_keyword(sql: &str) -> String {
 /// (ANALYZE or not) and the statement it explains. `EXPLAIN ANALYZE x`,
 /// `EXPLAIN VERBOSE x` and `EXPLAIN (ANALYZE, BUFFERS) x` qualify; `None`
 /// when `statement` is no EXPLAIN, or sets its own `FORMAT` or
-/// `GENERIC_PLAN` (its output is wanted as typed), or is malformed.
+/// `GENERIC_PLAN` (its output is wanted as typed), has comments among its
+/// options, or is malformed. Boa's own option lists ([`ExplainMode::options`],
+/// as the history records them) give their mode back.
 pub fn typed_explain(statement: &str) -> Option<(ExplainMode, &str)> {
     let rest = strip_word(statement, "explain")?;
     let mut analyze = false;
     let rest = if let Some(list) = skip_trivia(rest).strip_prefix('(') {
         let (options, after) = list.split_once(')')?;
+        // Boa's own options (a plan replayed from the history): its mode,
+        // so Explain Analyze stays rolled back.
+        let normalized = options.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let Some(mode) = [ExplainMode::Plan, ExplainMode::Analyze]
+            .into_iter()
+            .find(|m| normalized.eq_ignore_ascii_case(m.options()))
+        {
+            return Some((mode, skip_trivia(after)));
+        }
+        // Options read word by word: a comment among them could hide what
+        // they say (`ANALYZE /* … */ FALSE`), so such an EXPLAIN runs as typed.
+        if options.contains("--") || options.contains("/*") {
+            return None;
+        }
         for option in options.split(',') {
             let mut words = option.split_whitespace();
             let name = words.next()?.to_ascii_lowercase();
@@ -417,7 +435,10 @@ impl PlanNode {
         } else {
             (planned, actual)
         };
-        Some((hi / lo.max(1.), under))
+        // Rows per loop can be fractional (Postgres 18): 0.01 against 1 is
+        // 100× off. None at all against a positive estimate counts as 1 row.
+        let lo = if lo > 0. { lo } else { hi.min(1.) };
+        Some((hi / lo, under))
     }
 
     /// A detail by name (`Filter`, `Output`, …).
@@ -454,6 +475,10 @@ pub struct Plan {
     pub planning_buffers: Buffers,
     /// JIT summary lines (`Functions: 4`, `Timing: …`), if JIT ran.
     pub jit: Vec<(String, String)>,
+    /// [`Self::total_ms`], worked out once.
+    time_total: Option<f64>,
+    /// The sum of the nodes' own costs, worked out once.
+    cost_total: f64,
 }
 
 #[derive(Deserialize)]
@@ -590,11 +615,80 @@ fn operation_name(m: &IndexMap<String, Value>) -> String {
     name
 }
 
+/// Deepest JSON nesting [`Plan::parse`] reads (half as many plan levels).
+const MAX_JSON_DEPTH: usize = 8_000;
+/// Stack for reading plans deeper than serde_json's default limit.
+const DEEP_PARSE_STACK: usize = 256 << 20;
+
+/// How deep `[` / `{` nest in `json`, outside strings.
+fn json_depth(json: &str) -> usize {
+    let (mut depth, mut max, mut in_string, mut escaped) = (0usize, 0usize, false, false);
+    for b in json.bytes() {
+        if in_string {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
+/// The CTE an InitPlan node produces (`CTE x` → `x`).
+fn cte_produced(node: &PlanNode) -> Option<&str> {
+    if node.parent_relationship.as_deref() != Some("InitPlan") {
+        return None;
+    }
+    node.subplan.as_deref()?.strip_prefix("CTE ")
+}
+
 impl Plan {
     /// Reads the server's `EXPLAIN (FORMAT JSON …)` output.
     pub fn parse(json: &str) -> Result<Self, String> {
-        let raw: Vec<RawExplain> =
-            serde_json::from_str(json).map_err(|e| format!("not an EXPLAIN JSON plan: {e}"))?;
+        // serde_json stops at 128 levels of nesting, and each plan level
+        // takes two (`Plans` array, node object): deeper plans are read
+        // without that limit on a thread with room for the recursion.
+        let depth = json_depth(json);
+        if depth <= 120 {
+            return Self::parse_unchecked(json, false);
+        }
+        if depth > MAX_JSON_DEPTH {
+            return Err(format!(
+                "the plan is nested more than {} levels deep",
+                MAX_JSON_DEPTH / 2
+            ));
+        }
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("boa-plan-parse".into())
+                .stack_size(DEEP_PARSE_STACK)
+                .spawn_scoped(scope, || Self::parse_unchecked(json, true))
+                .map_err(|e| format!("could not read the plan: {e}"))?
+                .join()
+                .map_err(|_| "could not read the plan".to_owned())?
+        })
+    }
+
+    fn parse_unchecked(json: &str, unbounded: bool) -> Result<Self, String> {
+        let bad = |e: serde_json::Error| format!("not an EXPLAIN JSON plan: {e}");
+        let mut de = serde_json::Deserializer::from_str(json);
+        if unbounded {
+            de.disable_recursion_limit();
+        }
+        let raw = Vec::<RawExplain>::deserialize(&mut de).map_err(bad)?;
+        de.end().map_err(bad)?;
         let Some(raw) = raw.into_iter().next() else {
             return Err("the plan is empty".into());
         };
@@ -627,6 +721,8 @@ impl Plan {
                 .iter()
                 .map(|(k, v)| (k.clone(), format_value(v)))
                 .collect(),
+            time_total: None,
+            cost_total: 0.,
         };
         plan.derive();
         Ok(plan)
@@ -734,19 +830,42 @@ impl Plan {
         id
     }
 
-    /// Own time and cost of every node.
+    /// Own time and cost of every node, and the plan's totals.
+    ///
+    /// A CTE's producer (an InitPlan `CTE x`) runs inside the `CTE Scan on
+    /// x` that reads it, so its time counts there: not under the node the
+    /// InitPlan hangs from (that one has it through the scan already), and
+    /// it comes off the scan's own time (shared out in plan order when
+    /// several scans read it).
     fn derive(&mut self) {
+        let mut cte_left: HashMap<String, f64> = self
+            .nodes
+            .iter()
+            .filter_map(|n| Some((cte_produced(n)?.to_owned(), n.inclusive_ms()?)))
+            .collect();
         for id in 0..self.nodes.len() {
             let node = &self.nodes[id];
             let children = &node.children;
             let child_cost: f64 = children.iter().map(|&c| self.nodes[c].total_cost).sum();
             let self_cost = (node.total_cost - child_cost).max(0.);
+            let producer = (node.node_type == "CTE Scan")
+                .then_some(node.relation.as_deref())
+                .flatten()
+                .and_then(|name| cte_left.get_mut(name));
             let self_ms = node.inclusive_ms().map(|incl| {
                 let below: f64 = children
                     .iter()
-                    .filter_map(|&c| self.nodes[c].inclusive_ms())
+                    .map(|&c| &self.nodes[c])
+                    .filter(|c| cte_produced(c).is_none())
+                    .filter_map(PlanNode::inclusive_ms)
                     .sum();
-                (incl - below).clamp(0., incl)
+                let mut own = (incl - below).clamp(0., incl);
+                if let Some(left) = producer {
+                    let taken = left.min(own);
+                    *left -= taken;
+                    own -= taken;
+                }
+                own
             });
             let node = &mut self.nodes[id];
             node.self_cost = self_cost;
@@ -756,6 +875,12 @@ impl Plan {
                 None
             };
         }
+        self.cost_total = self.nodes.iter().map(|n| n.self_cost).sum();
+        self.time_total = self.analyzed.then(|| {
+            let root = self.root().inclusive_ms().unwrap_or(0.);
+            let sum: f64 = self.nodes.iter().filter_map(|n| n.self_ms).sum();
+            root.max(sum).max(f64::MIN_POSITIVE)
+        });
     }
 
     pub fn root(&self) -> &PlanNode {
@@ -764,12 +889,7 @@ impl Plan {
 
     /// The whole run's time (ms): the root's time, else the execution time.
     pub fn total_ms(&self) -> Option<f64> {
-        if !self.analyzed {
-            return None;
-        }
-        let root = self.root().inclusive_ms().unwrap_or(0.);
-        let sum: f64 = self.nodes.iter().filter_map(|n| n.self_ms).sum();
-        Some(root.max(sum).max(f64::MIN_POSITIVE))
+        self.time_total
     }
 
     /// The node's own share of the plan: of the time with ANALYZE, else of
@@ -778,16 +898,10 @@ impl Plan {
         let Some(node) = self.nodes.get(id) else {
             return 0.;
         };
-        let share = match (self.total_ms(), node.self_ms) {
+        let share = match (self.time_total, node.self_ms) {
             (Some(total), Some(own)) => own / total,
-            _ => {
-                let total: f64 = self.nodes.iter().map(|n| n.self_cost).sum();
-                if total > 0. {
-                    node.self_cost / total
-                } else {
-                    0.
-                }
-            }
+            _ if self.cost_total > 0. => node.self_cost / self.cost_total,
+            _ => 0.,
         };
         share.clamp(0., 1.)
     }
@@ -796,7 +910,8 @@ impl Plan {
         Heat::of(self.share(id))
     }
 
-    /// The most expensive node (selected first in the viewer).
+    /// The most expensive node (selected first in the viewer). One pass:
+    /// the totals are worked out once.
     pub fn hottest(&self) -> usize {
         (0..self.nodes.len())
             .max_by(|&a, &b| self.share(a).total_cmp(&self.share(b)).then(b.cmp(&a)))

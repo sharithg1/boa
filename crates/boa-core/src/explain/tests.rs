@@ -467,3 +467,94 @@ fn formats_numbers_for_the_viewer() {
     );
     assert_eq!(Buffers::default().text(), None);
 }
+
+/// A one-level JSON plan node with ANALYZE measurements, children inside.
+fn node_json(kind: &str, plan_rows: f64, rows: f64, loops: f64, children: &str) -> String {
+    format!(
+        r#"{{"Node Type": "{kind}", "Startup Cost": 0.0, "Total Cost": 1.0,
+            "Plan Rows": {plan_rows}, "Plan Width": 4, "Actual Startup Time": 0.0,
+            "Actual Total Time": 0.01, "Actual Rows": {rows}, "Actual Loops": {loops},
+            "Plans": [{children}]}}"#
+    )
+}
+
+#[test]
+fn fractional_rows_keep_their_misestimate() {
+    let json = format!(
+        r#"[{{"Plan": {}, "Execution Time": 1.0}}]"#,
+        node_json("Seq Scan", 1., 0.01, 100., "")
+    );
+    let plan = Plan::parse(&json).unwrap();
+    let (factor, under) = plan.root().misestimate().unwrap();
+    assert!((factor - 100.).abs() < 1e-9 && !under, "{factor}");
+    // No rows at all against an estimate of 1 is not a misestimate.
+    let json = format!(
+        r#"[{{"Plan": {}, "Execution Time": 1.0}}]"#,
+        node_json("Seq Scan", 1., 0., 1., "")
+    );
+    let plan = Plan::parse(&json).unwrap();
+    assert_eq!(plan.root().misestimate(), Some((1., false)));
+}
+
+#[test]
+fn a_cte_producer_counts_in_the_scan_that_reads_it() {
+    let plan = Plan::parse(ANALYZE_CTE).unwrap();
+    let own = |title: &str| {
+        let n = plan.nodes.iter().find(|n| n.title == title).unwrap();
+        n.self_ms.unwrap()
+    };
+    // Aggregate 0.027 ms, Recursive Union (InitPlan CTE t) 0.017 ms with a
+    // Result of 0.001 ms below, CTE Scan on t 0.023 ms (the union inside).
+    assert!(
+        (own("Aggregate") - 0.004).abs() < 1e-9,
+        "{}",
+        own("Aggregate")
+    );
+    assert!((own("CTE Scan on t") - 0.006).abs() < 1e-9);
+    assert!((own("Recursive Union") - 0.016).abs() < 1e-9);
+    assert_eq!(plan.nodes[plan.hottest()].title, "Recursive Union");
+}
+
+#[test]
+fn deep_plans_are_read() {
+    fn nested(levels: usize) -> String {
+        let mut json = String::new();
+        for _ in 0..levels {
+            json = node_json("Nested Loop", 1., 1., 1., &json);
+        }
+        format!(r#"[{{"Plan": {json}, "Execution Time": 1.0}}]"#)
+    }
+    let plan = Plan::parse(&nested(1_000)).unwrap();
+    assert_eq!(plan.nodes.len(), 1_000);
+    assert_eq!(plan.nodes.last().unwrap().depth, 999);
+    let err = Plan::parse(&nested(4_500)).unwrap_err();
+    assert!(err.contains("nested more than"), "{err}");
+}
+
+#[test]
+fn typed_options_with_comments_run_as_typed() {
+    assert_eq!(
+        typed_explain("EXPLAIN (ANALYZE /* planning only */ FALSE) SELECT pg_sleep(60)"),
+        None
+    );
+    assert_eq!(
+        typed_explain("explain (analyze -- x\n false) select 1"),
+        None
+    );
+}
+
+#[test]
+fn a_plan_replayed_from_the_history_keeps_its_mode() {
+    // The history records what was sent: running it again explains again
+    // (Explain Analyze rolled back), it doesn't run as typed.
+    for mode in [ExplainMode::Plan, ExplainMode::Analyze] {
+        let sent = explain_sql("update t set a = 1 where id = 2", mode).unwrap();
+        assert_eq!(typed_plan(&sent), Some(mode), "{sent}");
+        assert_eq!(explain_sql(&sent, mode).unwrap(), sent);
+    }
+    assert_eq!(
+        typed_explain("explain (format  json,verbose, costs,  settings) select 1"),
+        None,
+        "only Boa's own lists, as sent"
+    );
+}

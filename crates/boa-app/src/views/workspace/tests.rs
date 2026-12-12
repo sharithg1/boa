@@ -769,6 +769,19 @@ fn live_running_a_typed_explain_shows_the_plan(cx: &mut TestAppContext) {
         "{sent}"
     );
 
+    // Replayed from the history (what was sent, Boa's own options): explained
+    // again, still rolled back, not run as typed.
+    let console = live_console(&mut vcx, &key, &format!("{sent};"));
+    arm_and_run(&mut vcx);
+    wait_until(&mut vcx, "the replayed plan", |vcx| {
+        vcx.update(|_, cx| console.read(cx).plan.is_some())
+    });
+    assert!(vcx.update(|_, cx| {
+        let c = console.read(cx);
+        let plan = c.plan.as_ref().unwrap();
+        plan.explained.rolled_back && c.result.is_none() && plan.sql == sent
+    }));
+
     // Its own FORMAT: the server's output, as rows.
     let console = live_console(&mut vcx, &key, "explain (format json) select 1;");
     arm_and_run(&mut vcx);

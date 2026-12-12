@@ -73,6 +73,90 @@ pub(crate) fn leading_keyword(sql: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// A typed `EXPLAIN …` that Boa can show as a plan: the mode it asks for
+/// (ANALYZE or not) and the statement it explains. `EXPLAIN ANALYZE x`,
+/// `EXPLAIN VERBOSE x` and `EXPLAIN (ANALYZE, BUFFERS) x` qualify; `None`
+/// when `statement` is no EXPLAIN, or sets its own `FORMAT` or
+/// `GENERIC_PLAN` (its output is wanted as typed), or is malformed.
+pub fn typed_explain(statement: &str) -> Option<(ExplainMode, &str)> {
+    let rest = strip_word(statement, "explain")?;
+    let mut analyze = false;
+    let rest = if let Some(list) = skip_trivia(rest).strip_prefix('(') {
+        let (options, after) = list.split_once(')')?;
+        for option in options.split(',') {
+            let mut words = option.split_whitespace();
+            let name = words.next()?.to_ascii_lowercase();
+            let value = words
+                .next()
+                .map(|v| v.trim_matches('\'').to_ascii_lowercase());
+            let on = !matches!(value.as_deref(), Some("false" | "off" | "0"));
+            match name.as_str() {
+                "analyze" | "analyse" => analyze = on,
+                "format" => return None,
+                "generic_plan" if on => return None,
+                _ => {}
+            }
+        }
+        after
+    } else {
+        let mut rest = rest;
+        loop {
+            if let Some(r) = strip_word(rest, "analyze").or_else(|| strip_word(rest, "analyse")) {
+                analyze = true;
+                rest = r;
+            } else if let Some(r) = strip_word(rest, "verbose") {
+                rest = r;
+            } else {
+                break rest;
+            }
+        }
+    };
+    let mode = if analyze {
+        ExplainMode::Analyze
+    } else {
+        ExplainMode::Plan
+    };
+    Some((mode, skip_trivia(rest)))
+}
+
+/// The plan mode for running `sql` (one statement) with ⌘↵: `Some` when it
+/// is a typed EXPLAIN that [`typed_explain`] accepts, of a statement EXPLAIN
+/// takes, so the console shows the plan viewer instead of text rows.
+pub fn typed_plan(sql: &str) -> Option<ExplainMode> {
+    let statements = split_statements(sql);
+    let [one] = statements.as_slice() else {
+        return None;
+    };
+    let (mode, inner) = typed_explain(one.span().text(sql))?;
+    EXPLAINABLE
+        .contains(&leading_keyword(inner).as_str())
+        .then_some(mode)
+}
+
+/// `s` without leading whitespace and comments.
+fn skip_trivia(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("--") {
+            s = rest.split_once('\n').map_or("", |(_, r)| r);
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            s = rest.split_once("*/").map_or("", |(_, r)| r);
+        } else {
+            return s;
+        }
+    }
+}
+
+/// What follows the keyword `word` (any case) at the start of `s`, after
+/// whitespace and comments; `None` when `s` doesn't start with it.
+fn strip_word<'a>(s: &'a str, word: &str) -> Option<&'a str> {
+    let s = skip_trivia(s);
+    let head = s.get(..word.len())?;
+    let rest = &s[word.len()..];
+    let whole = !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+    (head.eq_ignore_ascii_case(word) && whole).then_some(rest)
+}
+
 /// The EXPLAIN statement for `sql` (one statement; a trailing `;` and the
 /// comments around it are dropped). Err: why it can't be explained, for the
 /// user.
@@ -87,12 +171,16 @@ pub fn explain_sql(sql: &str, mode: ExplainMode) -> Result<String, String> {
             );
         }
     };
+    // A typed EXPLAIN is unwrapped: the mode asked for decides the options.
+    let statement = if leading_keyword(statement) == "explain" {
+        typed_explain(statement).map(|(_, inner)| inner).ok_or(
+            "This EXPLAIN sets its own FORMAT or GENERIC_PLAN: run it with ⌘↵ to see its \
+             output as typed",
+        )?
+    } else {
+        statement
+    };
     let kw = leading_keyword(statement);
-    if kw == "explain" {
-        return Err(
-            "The statement is already an EXPLAIN: run it with ⌘↵, or remove EXPLAIN".into(),
-        );
-    }
     if !EXPLAINABLE.contains(&kw.as_str()) {
         let what = if kw.is_empty() {
             "this statement".to_owned()

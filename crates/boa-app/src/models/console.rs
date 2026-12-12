@@ -17,7 +17,10 @@
 //! first: [`ConsoleEvent::ConfirmExplain`]), then `Backend::explain` (which
 //! rolls EXPLAIN ANALYZE back). The plan is kept beside the rows
 //! ([`Console::plan`]); the result tab shows the newer of the two, and
-//! [`Console::set_view`] switches.
+//! [`Console::set_view`] switches. Running a typed `EXPLAIN [ANALYZE] …`
+//! ([`Console::run`]) takes this path as well (`boa_core::explain::typed_plan`):
+//! its ANALYZE is rolled back like the action's, and its own options give way
+//! to the viewer's; one with its own `FORMAT` runs as typed.
 //!
 //! [`Connections::ensure_connected`]: super::connections::Connections::ensure_connected
 
@@ -25,7 +28,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use boa_core::error::CmdError;
-use boa_core::explain::{ExplainMode, Explained, explain_sql};
+use boa_core::explain::{ExplainMode, Explained, explain_sql, typed_plan};
 use boa_core::grid::conn_tag::is_production;
 use boa_core::model::QueryResult;
 use boa_core::pg::CancelHandle;
@@ -278,10 +281,13 @@ impl Console {
             confirm_destructive: state.prefs.read(cx).get().confirm_destructive,
         };
         let redis = saved.as_ref().is_some_and(|s| s.config.kind.is_redis());
+        let postgres = saved
+            .as_ref()
+            .is_some_and(|s| crate::views::workspace::explains(s.config.kind));
+        // A typed `EXPLAIN [ANALYZE] …` run with ⌘↵ opens the plan viewer too
+        // (unless it sets its own FORMAT: then its rows, as typed).
+        let explain = explain.or_else(|| typed_plan(&text).filter(|_| postgres));
         if let Some(mode) = explain {
-            let postgres = saved
-                .as_ref()
-                .is_some_and(|s| crate::views::workspace::explains(s.config.kind));
             if !postgres {
                 let error = RunError::plain("Query plans are only available for PostgreSQL");
                 self.fail(text, at, error, cx);

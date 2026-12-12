@@ -50,14 +50,84 @@ fn refuses_what_explain_cannot_take() {
             .starts_with("Explain one statement at a time")
     );
     assert!(
-        explain_sql("explain select 1", ExplainMode::Plan)
+        explain_sql("explain (format yaml) select 1", ExplainMode::Plan)
             .unwrap_err()
-            .contains("already an EXPLAIN")
+            .contains("sets its own FORMAT")
     );
+    let err = explain_sql("explain analyze vacuum orders", ExplainMode::Plan).unwrap_err();
+    assert!(err.ends_with("not VACUUM"), "{err}");
     let err = explain_sql("vacuum orders", ExplainMode::Analyze).unwrap_err();
     assert!(err.ends_with("not VACUUM"), "{err}");
     // A `;` inside a string is not a statement break.
     assert!(explain_sql("select ';'", ExplainMode::Plan).is_ok());
+}
+
+#[test]
+fn a_typed_explain_is_unwrapped() {
+    // The key pressed decides the options, whatever was typed.
+    assert_eq!(
+        explain_sql("EXPLAIN ANALYZE select 1;", ExplainMode::Plan).unwrap(),
+        "EXPLAIN (FORMAT JSON, VERBOSE, COSTS, SETTINGS) select 1"
+    );
+    assert_eq!(
+        explain_sql("explain (costs off) delete from t", ExplainMode::Analyze).unwrap(),
+        "EXPLAIN (FORMAT JSON, VERBOSE, COSTS, SETTINGS, ANALYZE, BUFFERS, TIMING) delete from t"
+    );
+}
+
+#[test]
+fn typed_explains_are_read() {
+    use ExplainMode::{Analyze, Plan};
+    let cases = [
+        ("explain select 1", Some((Plan, "select 1"))),
+        ("EXPLAIN ANALYZE SELECT 1", Some((Analyze, "SELECT 1"))),
+        (
+            "explain analyse verbose select 1",
+            Some((Analyze, "select 1")),
+        ),
+        ("explain verbose select 1", Some((Plan, "select 1"))),
+        (
+            "-- why\nexplain /* x */ analyze\n  select 1",
+            Some((Analyze, "select 1")),
+        ),
+        (
+            "explain (analyze, buffers) select 1",
+            Some((Analyze, "select 1")),
+        ),
+        (
+            "explain (ANALYZE true, TIMING off) select 1",
+            Some((Analyze, "select 1")),
+        ),
+        ("explain (analyze off) select 1", Some((Plan, "select 1"))),
+        ("explain (costs off) select 1", Some((Plan, "select 1"))),
+        (
+            "explain (generic_plan false) select $1",
+            Some((Plan, "select $1")),
+        ),
+        ("explain (format json) select 1", None),
+        ("explain (analyze, FORMAT text) select 1", None),
+        ("explain (generic_plan) select $1", None),
+        ("explain (analyze select 1", None),
+        ("explainer", None),
+        ("select 'explain'", None),
+    ];
+    for (sql, want) in cases {
+        assert_eq!(typed_explain(sql), want, "{sql}");
+    }
+}
+
+#[test]
+fn run_shows_a_typed_explain_as_a_plan() {
+    assert_eq!(
+        typed_plan("explain analyze select 1;"),
+        Some(ExplainMode::Analyze)
+    );
+    assert_eq!(typed_plan("  explain select 1  "), Some(ExplainMode::Plan));
+    // Its own format, two statements, or no plan to show: rows as typed.
+    assert_eq!(typed_plan("explain (format json) select 1"), None);
+    assert_eq!(typed_plan("explain select 1; select 2"), None);
+    assert_eq!(typed_plan("explain analyze vacuum t"), None);
+    assert_eq!(typed_plan("select 1"), None);
 }
 
 #[test]

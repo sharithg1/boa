@@ -732,3 +732,51 @@ fn live_explain_refuses_several_statements(cx: &mut TestAppContext) {
     );
     assert!(vcx.update(|_, cx| console.read(cx).plan.is_none()));
 }
+
+/// ⌘↵ on a typed `EXPLAIN ANALYZE …` opens the plan viewer (rolled back like
+/// the action); one with its own FORMAT runs as typed, into rows.
+#[gpui::test]
+fn live_running_a_typed_explain_shows_the_plan(cx: &mut TestAppContext) {
+    use crate::models::console::ResultView;
+    let Some((_dir, _root, mut vcx, key)) = live_window(cx, "live-explain-typed") else {
+        return;
+    };
+    let console = live_console(
+        &mut vcx,
+        &key,
+        "EXPLAIN ANALYZE select count(*) from public.orders;",
+    );
+    arm_and_run(&mut vcx);
+    wait_until(&mut vcx, "the plan", |vcx| {
+        vcx.update(|_, cx| console.read(cx).plan.is_some())
+    });
+    let (view, analyzed, rolled_back, sent, rows) = vcx.update(|_, cx| {
+        let c = console.read(cx);
+        let plan = c.plan.as_ref().unwrap();
+        (
+            c.view(),
+            plan.explained.plan.analyzed,
+            plan.explained.rolled_back,
+            plan.sql.clone(),
+            c.result.is_some(),
+        )
+    });
+    assert_eq!(view, ResultView::Plan);
+    assert!(analyzed && rolled_back && !rows);
+    assert!(
+        sent.starts_with("EXPLAIN (FORMAT JSON, VERBOSE, COSTS, SETTINGS, ANALYZE")
+            && sent.ends_with("select count(*) from public.orders"),
+        "{sent}"
+    );
+
+    // Its own FORMAT: the server's output, as rows.
+    let console = live_console(&mut vcx, &key, "explain (format json) select 1;");
+    arm_and_run(&mut vcx);
+    wait_until(&mut vcx, "the rows", |vcx| {
+        vcx.update(|_, cx| console.read(cx).result.is_some())
+    });
+    assert_eq!(
+        vcx.update(|_, cx| console.read(cx).view()),
+        ResultView::Rows
+    );
+}

@@ -17,6 +17,10 @@
 //!   while erasing), ↑ ↓ PgUp PgDn move, Enter inserts before the rest of the
 //!   word, Tab replaces the whole word, Esc closes; `count(|)` puts the caret
 //!   inside, a schema (`billing.`) re-opens on its tables;
+//! - a DataGrip-style right-click menu with each item's key ([`context_menu_rows`]);
+//! - **Reformat SQL** (⌥⌘L or the right-click menu;
+//!   [`SqlEditor::reformat`]): the selection, else the whole console, through `boa_core::sql::format` with the Settings prefs,
+//!   as one edit ⌘Z undoes;
 //! - the statement under the caret is outlined while the editor has focus;
 //! - [`SqlEditorEvent`] reports text changes and the caret (status bar).
 //!
@@ -40,18 +44,24 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use boa_core::sql::{Catalog, CompletionResult, Dialect, Schema, Span};
+use boa_core::sql::{
+    Catalog, CompletionResult, Dialect, FormatOptions, Schema, Span, format_sql, format_with_caret,
+};
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, Styled as _, Subscription, Window, actions, div, px,
+    Action, App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Render, ScrollHandle, SharedString, Styled as _, Subscription, Window, actions, div, px,
 };
 use gpui_component::input::{
-    Editor, EditorState, GutterStyle, IndentInline, InputEditsEvent, InputEvent, TabSize,
+    self, Editor, EditorState, GutterStyle, IndentInline, InputEditsEvent, InputEvent, TabSize,
 };
+use gpui_component::kbd::Kbd;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_component::native_menu::NativeMenu;
 
 use crate::actions::{
-    Confirm, Dismiss, RunOrArm, SelectNext, SelectPageDown, SelectPageUp, SelectPrevious,
+    Confirm, Dismiss, ExecuteStatement, ReformatSql, RunOrArm, SelectNext, SelectPageDown,
+    SelectPageUp, SelectPrevious,
 };
 use crate::theme::{self, ActivePalette as _, Palette};
 
@@ -65,6 +75,38 @@ actions!(
         TriggerCompletion,
     ]
 );
+
+/// One row of the console's right-click menu: label, enabled, action. `None`
+/// is a separator.
+pub type MenuRow = Option<(&'static str, bool, Box<dyn Action>)>;
+
+/// The key "Execute" shows. Its [`ExecuteStatement`] has no key of its own
+/// (a click runs at once, as the toolbar's ▷), so the menu can't look it up;
+/// this is the key of [`RunOrArm`], which runs the same statement.
+pub const EXECUTE_HINT: &str = "cmd-enter";
+
+/// The console's right-click menu, grouped as DataGrip's editor menu:
+/// clipboard, Execute, Reformat (SQL consoles only), then Select All. Drawn
+/// by gpui-component's `PopupMenu`, which shows each action's key from the
+/// keymap (macOS's native menu can't), in place of the input's native menu
+/// (Go to Definition and Show Code Actions, always off without a language
+/// server, are gone with it).
+pub fn context_menu_rows(sql: bool, selection: bool) -> Vec<MenuRow> {
+    let mut rows: Vec<MenuRow> = vec![
+        Some(("Cut", selection, Box::new(input::Cut))),
+        Some(("Copy", selection, Box::new(input::Copy))),
+        Some(("Paste", true, Box::new(input::Paste))),
+        None,
+        Some(("Execute", true, Box::new(ExecuteStatement))),
+    ];
+    if sql {
+        rows.push(None);
+        rows.push(Some(("Reformat SQL", true, Box::new(ReformatSql))));
+    }
+    rows.push(None);
+    rows.push(Some(("Select All", true, Box::new(input::SelectAll))));
+    rows
+}
 
 /// Key context of the editor pane (around gpui-component's `Input` context).
 pub const KEY_CONTEXT: &str = "SqlEditor";
@@ -217,6 +259,31 @@ fn utf16_range(text: &str, range: Range<usize>) -> Range<usize> {
         .get(range.start..range.end)
         .map_or(0, |s| s.encode_utf16().count());
     start..start + len
+}
+
+/// The part of `old` that differs from `new` (a byte range of `old`, on char
+/// boundaries) and what replaces it: the common start and end are kept.
+pub fn changed_part<'n>(old: &str, new: &'n str) -> (Range<usize>, &'n str) {
+    let mut head = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(head) || !new.is_char_boundary(head) {
+        head -= 1;
+    }
+    let room = old.len().min(new.len()) - head;
+    let mut tail = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    (head..old.len() - tail, &new[head..new.len() - tail])
 }
 
 /// The 1-based caret position of byte `offset`.
@@ -615,6 +682,64 @@ impl SqlEditor {
         cx.notify();
     }
 
+    /// Reformat SQL's settings: the prefs (defaults without an app), this
+    /// console's dialect.
+    fn format_options(&self, cx: &App) -> FormatOptions {
+        let mut opts = FormatOptions {
+            dialect: self.dialect,
+            ..FormatOptions::default()
+        };
+        if let Some(state) = crate::app_state::AppState::try_global(cx) {
+            let prefs = state.prefs.read(cx).get();
+            opts.keyword_case = prefs.format_keyword_case;
+            opts.indent = prefs.format_indent as usize;
+        }
+        opts
+    }
+
+    /// Reformat SQL (⌥⌘L, the toolbar, the ⌘K palette): the selection, else
+    /// the whole console, as one edit that ⌘Z undoes. Afterwards the
+    /// formatted selection stays selected; without one the caret stays with
+    /// the token it was on. Not for Redis consoles. Returns whether the text
+    /// changed.
+    pub fn reformat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.redis {
+            return false;
+        }
+        let opts = self.format_options(cx);
+        let (text, selection) = {
+            let state = self.state.read(cx);
+            (state.value(), state.selected_range())
+        };
+        let (range, formatted, select) = if selection.is_empty() {
+            let (out, caret) = format_with_caret(&text, selection.start, &opts);
+            (0..text.len(), out, caret..caret)
+        } else {
+            let out = format_sql(&text[selection.clone()], &opts);
+            let end = selection.start + out.len();
+            (selection.clone(), out, selection.start..end)
+        };
+        let old = &text[range.clone()];
+        if old == formatted {
+            return false;
+        }
+        // Replace only what changed: a smaller edit for the undo history and
+        // the highlighter.
+        let (part, insert) = changed_part(old, &formatted);
+        let part = range.start + part.start..range.start + part.end;
+        self.completion = None;
+        self.armed = None;
+        self.state.update(cx, |state, cx| {
+            state.focus(window, cx);
+            let utf16 = utf16_range(&text, part);
+            state.replace_text_in_range(Some(utf16), insert, window, cx);
+            state.set_selected_range(select, cx);
+        });
+        self.refresh_marks(window, cx);
+        cx.notify();
+        true
+    }
+
     /// Hover in the list.
     pub fn hover_completion(&mut self, i: usize, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.completion
@@ -808,6 +933,19 @@ impl SqlEditor {
         self.run_or_arm(false, window, cx);
     }
 
+    fn execute_action(
+        &mut self,
+        _: &ExecuteStatement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_or_arm(true, window, cx);
+    }
+
+    fn reformat_action(&mut self, _: &ReformatSql, window: &mut Window, cx: &mut Context<Self>) {
+        self.reformat(window, cx);
+    }
+
     fn move_selection(&mut self, step: Move, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(armed) = &mut self.armed {
             let n = armed.items.len();
@@ -968,6 +1106,30 @@ impl Render for SqlEditor {
             context.push_str(CHOOSER_CONTEXT);
         }
         let overlays = self.render_overlays(cx);
+        // Built a frame after the right-click, which has moved the caret
+        // (outside the selection) by then. Actions go to the input, so the
+        // menu shows the keys bound in `SqlEditor > Input`.
+        let this = cx.entity().downgrade();
+        let menu = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+            let Some(this) = this.upgrade() else {
+                return menu;
+            };
+            let editor = this.read(cx);
+            let state = editor.state.read(cx);
+            let selection = !state.selected_range().is_empty();
+            let menu = menu.min_w(px(220.)).action_context(state.focus_handle(cx));
+            context_menu_rows(!editor.redis, selection)
+                .into_iter()
+                .fold(menu, |menu, row| match row {
+                    Some((label, enabled, action)) if action.as_any().is::<ExecuteStatement>() => {
+                        menu.item(item_with_hint(label, EXECUTE_HINT, action, !enabled))
+                    }
+                    Some((label, enabled, action)) => {
+                        menu.menu_with_disabled(label, action, !enabled)
+                    }
+                    None => menu.separator(),
+                })
+        };
         let frame = self.drawn.clone().map(|(range, armed)| {
             outline::outline(
                 self.state.clone(),
@@ -982,6 +1144,8 @@ impl Render for SqlEditor {
             .on_action(cx.listener(Self::accept_completion_or_indent))
             .on_action(cx.listener(Self::trigger_completion))
             .on_action(cx.listener(Self::run_or_arm_action))
+            .on_action(cx.listener(Self::execute_action))
+            .on_action(cx.listener(Self::reformat_action))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                 this.move_selection(Move::Up, window, cx)
             }))
@@ -1009,6 +1173,9 @@ impl Render for SqlEditor {
                         .font_family(theme::MONO_FONT)
                         .text_size(theme::text::SM)
                         .line_height(theme::text::SM_LINE)
+                        // The input still moves the caret on a right-click;
+                        // an empty native menu is never shown.
+                        .context_menu(|menu: NativeMenu, _, _| menu)
                         // Workspace.tsx's gutter: the numbers end `pr-5` before
                         // the divider, the text starts `pl-3` after it.
                         .pl(gutter_pad_left(window))
@@ -1023,7 +1190,37 @@ impl Render for SqlEditor {
             .child(gutter_divider(self.state.clone(), p.editor_divider))
             .children(frame)
             .children(overlays)
+            .context_menu(menu)
     }
+}
+
+/// A menu item with a fixed key hint, drawn as the stock items' hints (as
+/// the grid's "Revert row").
+fn item_with_hint(
+    label: &'static str,
+    hint: &'static str,
+    action: Box<dyn Action>,
+    disabled: bool,
+) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        let key = gpui::Keystroke::parse(hint).expect("a valid keystroke");
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(label)
+            .child(
+                Kbd::new(key)
+                    .p_0()
+                    .flex_nowrap()
+                    .border_0()
+                    .bg(gpui::transparent_white()),
+            )
+    })
+    .action(action)
+    .disabled(disabled)
 }
 
 #[cfg(test)]

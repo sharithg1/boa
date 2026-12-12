@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | (none) | | app keys: ⌘Q, ⌘M, ⌘H, ⌥⌘H, ⌃⌘F (a binding without a context counts as the deepest: never bind one a view also binds) |
 //! | [`WORKSPACE`] | the main window's root view | the global shortcuts of App.tsx, ⌘⌥T (colour theme; VS Code's ⌘K ⌘T would make ⌘K wait for a second key), ⌘⇧E / ⌘⌥⇧E (Explain / Explain Analyze the console's statement) |
-//! | [`SQL_EDITOR`] | the console editor | ⌘↵, Ctrl+Space, Tab (in `SqlEditor > Input`); ↑ ↓ PgUp PgDn Enter Esc in `SqlCompletion > Input`, ↑ ↓ Enter Esc in `StatementChooser > Input`, while open |
+//! | [`SQL_EDITOR`] | the console editor | ⌘↵, Ctrl+Space, Tab, ⌥⌘L (in `SqlEditor > Input`); ↑ ↓ PgUp PgDn Enter Esc in `SqlCompletion > Input`, ↑ ↓ Enter Esc in `StatementChooser > Input`, while open |
 //! | [`RESULT_GRID`] / [`GRID_CELL_EDITOR`] | the result grid / its inline input | DataGrid.tsx keys |
 //! | [`VALUE_EDITOR`] / [`JSON_VIEWER`] | value editor / JSON viewer | ⌘↵, Esc / Esc |
 //! | [`PLAN_VIEW`] | the query plan viewer's tree | ↑ ↓ Enter ← → |
@@ -62,7 +62,8 @@
 //!    character into the focused input as if no binding existed.
 //!
 //! Arrows (⌥↑ ⌥↓) never compose text, so they are always shortcuts, as in the
-//! TS. What GPUI does not let us do: decide before the binding matches (the
+//! TS; neither does ⌥ with ⌘ or ⌃ (⌥⌘L, Reformat SQL), so those handlers
+//! need no check. What GPUI does not let us do: decide before the binding matches (the
 //! interceptor can only swallow a key, which would also drop the character),
 //! so the check lives in the handlers.
 
@@ -222,7 +223,8 @@ pub fn bindings() -> Vec<KeyBinding> {
 
     // SQL editor (Workspace.tsx onKeyDown): ⌘↵ / Ctrl+↵ arm, then run;
     // Ctrl+Space asks for completion explicitly; Tab accepts the open
-    // completion (whole word), else indents. While the completion popup or
+    // completion (whole word), else indents; ⌥⌘L reformats (DataGrip's
+    // Reformat Code). While the completion popup or
     // the statement chooser is open the pane adds `SqlCompletion` /
     // `StatementChooser` to its context and their keys win over the Input's.
     let editor_input = Some("SqlEditor > Input");
@@ -231,6 +233,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-enter", RunOrArm, editor_input),
         KeyBinding::new("ctrl-space", TriggerCompletion, editor_input),
         KeyBinding::new("tab", AcceptCompletionOrIndent, editor_input),
+        KeyBinding::new("cmd-alt-l", ReformatSql, editor_input),
     ]);
     let completing = Some("SqlCompletion > Input");
     keys.extend([

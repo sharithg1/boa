@@ -670,6 +670,7 @@ impl Workspace {
             .or_else(|| schema_names.first().cloned())
             .unwrap_or_else(|| "public".to_owned());
         let run_editor = editor.clone();
+        let format_editor = editor.clone();
         let explain_focus = editor.read(cx).focus_handle(cx);
         let can_explain = can_run && !redis && !snowflake;
         let cancel_console = console.clone();
@@ -791,6 +792,23 @@ impl Workspace {
                                 .separator()
                                 .label("Analyze runs the statement, then rolls it back")
                         }),
+                )
+            })
+            // DataGrip's Reformat Code (not for Redis commands).
+            .when(!redis, |d| {
+                d.child(
+                    tool_button(
+                        "console-reformat",
+                        IconName::TextAlignStart,
+                        "Reformat SQL (⌥⌘L)",
+                        true,
+                        None,
+                        cx,
+                    )
+                    .debug_selector(|| "console-reformat".into())
+                    .on_click(move |_, window, cx| {
+                        format_editor.update(cx, |e, cx| e.reformat(window, cx));
+                    }),
                 )
             })
             .child(vsep(cx).mx(px(6.)))

@@ -18,15 +18,23 @@
 //!   word, Tab replaces the whole word, Esc closes; `count(|)` puts the caret
 //!   inside, a schema (`billing.`) re-opens on its tables;
 //! - the statement under the caret is outlined while the editor has focus;
-//! - [`SqlEditorEvent`] reports text changes and the caret (status bar).
+//! - [`SqlEditorEvent`] reports text changes and the caret (status bar);
+//! - find / replace (⌘F / ⌘R, `find`), floating over the top-right corner;
+//! - Go to Declaration (⌘B, ⌘-click), unresolved-name warnings, usages of
+//!   the name under the caret and in-place rename (⇧F6) (`nav`).
 //!
 //! gpui-component's own completion menu is not used (no provider is set).
 
 mod completion;
+pub mod find;
 pub(crate) mod highlight;
+pub mod nav;
 mod outline;
 mod statement;
 
+/// A demo catalog (`public.customers` / `orders`, `billing.invoices`) for tests.
+#[cfg(test)]
+pub(crate) use completion::tests::demo_schemas;
 pub use completion::{
     Accept, Move, VISIBLE_ROWS, accept, complete_at, complete_at_in, is_trigger, moved,
 };
@@ -40,18 +48,22 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use boa_core::sql::{Catalog, CompletionResult, Dialect, Schema, Span};
+use boa_core::sql::{Catalog, CompletionResult, Dialect, Schema, Span, Target};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, Styled as _, Subscription, Window, actions, div, px,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    actions, div, px,
 };
 use gpui_component::input::{
     Editor, EditorState, GutterStyle, IndentInline, InputEditsEvent, InputEvent, TabSize,
 };
 
 use crate::actions::{
-    Confirm, Dismiss, RunOrArm, SelectNext, SelectPageDown, SelectPageUp, SelectPrevious,
+    CloseFind, Confirm, Dismiss, FindInConsole, FindNext, FindPrevious, GoToDeclaration,
+    RenameInStatement, ReplaceAllMatches, ReplaceInConsole, ReplaceMatch, RunOrArm, SelectNext,
+    SelectPageDown, SelectPageUp, SelectPrevious, SwitchFindField, ToggleFindCase, ToggleFindRegex,
+    ToggleFindWholeWord,
 };
 use crate::theme::{self, ActivePalette as _, Palette};
 
@@ -137,6 +149,9 @@ pub enum SqlEditorEvent {
     Changed,
     /// The caret moved; None when the editor lost focus or has a selection.
     Caret(Option<CaretPos>),
+    /// Go to Declaration on a catalog object: reveal it in the Database
+    /// Explorer (a table or a column's table also opens).
+    Reveal(Target),
 }
 
 impl EventEmitter<SqlEditorEvent> for SqlEditor {}
@@ -190,6 +205,9 @@ pub struct SqlEditor {
     /// The text the last caret check saw.
     last_text: SharedString,
     list_scroll: ScrollHandle,
+    /// The find bar (built on the first ⌘F).
+    find: Option<find::Find>,
+    nav: nav::Nav,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -280,7 +298,7 @@ impl SqlEditor {
         window.defer(cx, move |window, cx| {
             focus.update(cx, |state, cx| state.focus(window, cx));
         });
-        Self {
+        let mut this = Self {
             state,
             schemas: Arc::new(Vec::new()),
             catalog,
@@ -296,8 +314,12 @@ impl SqlEditor {
             caret: None,
             last_text: SharedString::default(),
             list_scroll: ScrollHandle::new(),
+            find: None,
+            nav: nav::Nav::default(),
             _subscriptions: subscriptions,
-        }
+        };
+        this.install_nav(cx);
+        this
     }
 
     /// The editor state (gpui-component's), for callers that need more.
@@ -320,6 +342,7 @@ impl SqlEditor {
         let text: SharedString = text.into();
         self.state
             .update(cx, |state, cx| state.set_value(text, window, cx));
+        self.refresh_warnings(cx);
     }
 
     /// The byte range of the outlined statement (the one under the caret,
@@ -360,6 +383,7 @@ impl SqlEditor {
         let factory = self.highlighter_factory();
         self.state
             .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
+        self.refresh_warnings(cx);
         cx.notify();
     }
 
@@ -372,6 +396,7 @@ impl SqlEditor {
             let factory = self.highlighter_factory();
             self.state
                 .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
+            self.refresh_warnings(cx);
             cx.notify();
         }
     }
@@ -384,6 +409,7 @@ impl SqlEditor {
             let factory = self.highlighter_factory();
             self.state
                 .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
+            self.refresh_warnings(cx);
             cx.notify();
         }
     }
@@ -400,6 +426,8 @@ impl SqlEditor {
             return;
         }
         self.palette = palette;
+        self.repaint_find(cx);
+        self.repaint_nav(cx);
         let factory = self.highlighter_factory();
         self.state
             .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
@@ -657,6 +685,11 @@ impl SqlEditor {
         cx: &mut Context<Self>,
     ) {
         cx.emit(SqlEditorEvent::Changed);
+        self.set_hover_card(None, cx);
+        if self.find_open() {
+            self.refresh_find(false, cx);
+        }
+        self.warnings_edited(window, cx);
         if self.armed.take().is_some() {
             self.refresh_marks(window, cx);
         }
@@ -697,6 +730,7 @@ impl SqlEditor {
                 state.value(),
             )
         };
+        self.hover_card_selection(&selection, cx);
         if let Some(armed) = &self.armed
             && (!selection.is_empty() || selection.start != armed.at)
         {
@@ -723,6 +757,7 @@ impl SqlEditor {
             self.caret = caret;
             cx.emit(SqlEditorEvent::Caret(caret));
         }
+        self.refresh_usages(window, cx);
         self.refresh_marks(window, cx);
     }
 
@@ -948,7 +983,12 @@ impl Render for SqlEditor {
             context.push(' ');
             context.push_str(CHOOSER_CONTEXT);
         }
+        if self.find_open() {
+            context.push(' ');
+            context.push_str(find::FIND_OPEN_CONTEXT);
+        }
         let overlays = self.render_overlays(cx);
+        let find_bar = self.render_find_bar(cx);
         let frame = self.drawn.clone().map(|(range, armed)| {
             outline::outline(
                 self.state.clone(),
@@ -957,12 +997,85 @@ impl Render for SqlEditor {
                 armed.then(|| Self::fill_color(&self.palette)),
             )
         });
+        // The find bar is outside the `SqlEditor` context node, so the
+        // editor's keys (Tab, ⌘↵, Esc…) don't apply in its fields; the
+        // actions of both reach the handlers here.
         div()
             .id("sql-editor")
+            .on_action(
+                cx.listener(|this, _: &FindInConsole, window, cx| {
+                    this.open_find(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ReplaceInConsole, window, cx| {
+                this.open_find(true, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FindNext, window, cx| this.find_step(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindPrevious, window, cx| this.find_step(true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CloseFind, window, cx| this.close_find(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &ReplaceMatch, window, cx| this.replace_current(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ReplaceAllMatches, window, cx| this.replace_all(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SwitchFindField, window, cx| {
+                this.switch_find_field(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFindCase, _, cx| {
+                this.toggle_find(find::FindToggle::Case, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFindWholeWord, _, cx| {
+                this.toggle_find(find::FindToggle::Word, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFindRegex, _, cx| {
+                this.toggle_find(find::FindToggle::Regex, cx)
+            }))
+            .size_full()
+            .relative()
+            .bg(p.editor)
+            .child(self.render_editor(context, frame, overlays, window, cx))
+            .children(find_bar)
+    }
+}
+
+impl SqlEditor {
+    fn render_editor(
+        &self,
+        context: String,
+        frame: Option<impl IntoElement>,
+        overlays: Option<gpui::AnyElement>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = cx.palette().clone();
+        let hover_card = self.render_hover_card(cx);
+        div()
+            .id("sql-editor-pane")
             .key_context(context.as_str())
+            // The hover card goes when the mouse leaves the editor.
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.set_hover_card(None, cx);
+                }
+            }))
             .on_action(cx.listener(Self::accept_completion_or_indent))
             .on_action(cx.listener(Self::trigger_completion))
             .on_action(cx.listener(Self::run_or_arm_action))
+            .on_action(cx.listener(|this, _: &GoToDeclaration, _, cx| {
+                if !this.go_to_declaration(cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RenameInStatement, _, cx| {
+                if !this.rename_local(cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                 this.move_selection(Move::Up, window, cx)
             }))
@@ -977,9 +1090,8 @@ impl Render for SqlEditor {
             }))
             .on_action(cx.listener(Self::confirm))
             .on_action(cx.listener(Self::dismiss))
-            .size_full()
-            .relative()
-            .bg(p.editor)
+            .absolute()
+            .inset_0()
             .child(
                 // Absolute, so its height is definite and scrolling to the caret is exact.
                 div().absolute().inset_0().child(
@@ -1004,6 +1116,7 @@ impl Render for SqlEditor {
             .child(gutter_divider(self.state.clone(), p.editor_divider))
             .children(frame)
             .children(overlays)
+            .children(hover_card)
     }
 }
 

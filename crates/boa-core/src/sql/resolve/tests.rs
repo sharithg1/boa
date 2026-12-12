@@ -1,0 +1,586 @@
+use super::*;
+use crate::model::Column;
+
+fn col(name: &str) -> Column {
+    Column {
+        name: name.into(),
+        ty: "text".into(),
+        ..Column::default()
+    }
+}
+fn table(name: &str, columns: &[&str]) -> Table {
+    Table {
+        name: name.into(),
+        columns: columns.iter().map(|c| col(c)).collect(),
+        ..Table::default()
+    }
+}
+fn view(name: &str, columns: &[&str]) -> Table {
+    Table {
+        kind: TableKind::View,
+        ..table(name, columns)
+    }
+}
+fn schema(name: &str, tables: Vec<Table>) -> Schema {
+    Schema {
+        name: name.into(),
+        tables,
+        ..Schema::default()
+    }
+}
+
+fn schemas() -> Vec<Schema> {
+    vec![
+        schema(
+            "public",
+            vec![
+                table("users", &["id", "email", "created_at", "payload"]),
+                table("orders", &["id", "user_id", "total", "status"]),
+                view("active_users", &["id", "email"]),
+            ],
+        ),
+        schema("billing", vec![table("invoices", &["id", "amount"])]),
+    ]
+}
+
+/// `sql` with `|` at the caret: the text and the caret.
+fn caret(sql: &str) -> (String, usize) {
+    let pos = sql.find('|').expect("a | marks the caret");
+    (sql.replacen('|', "", 1), pos)
+}
+
+fn def(sql: &str) -> Option<Target> {
+    let (sql, pos) = caret(sql);
+    definition_at(&sql, pos, &schemas(), &ResolveOptions::default()).map(|d| d.target)
+}
+
+fn table_t(schema: &str, table: &str) -> Option<Target> {
+    Some(Target::Table {
+        schema: schema.into(),
+        table: table.into(),
+        kind: TableKind::Table,
+    })
+}
+
+fn column_t(schema: &str, table: &str, column: &str) -> Option<Target> {
+    Some(Target::Column {
+        schema: schema.into(),
+        table: table.into(),
+        kind: TableKind::Table,
+        column: column.into(),
+    })
+}
+
+// --- go to declaration -------------------------------------------------------
+
+#[test]
+fn tables_resolve_through_the_search_path_and_schemas() {
+    assert_eq!(def("select * from ord|ers"), table_t("public", "orders"));
+    assert_eq!(
+        def("select * from orders|"),
+        table_t("public", "orders"),
+        "caret just after"
+    );
+    assert_eq!(
+        def("select * from billing.inv|oices"),
+        table_t("billing", "invoices")
+    );
+    assert_eq!(
+        def("select * from bil|ling.invoices"),
+        Some(Target::Schema {
+            schema: "billing".into()
+        })
+    );
+    assert_eq!(
+        def("select * from active_us|ers"),
+        Some(Target::Table {
+            schema: "public".into(),
+            table: "active_users".into(),
+            kind: TableKind::View,
+        })
+    );
+    assert_eq!(
+        def("select * from \"Orders|\""),
+        table_t("public", "orders")
+    );
+    assert_eq!(def("select * from nowh|ere"), None);
+}
+
+#[test]
+fn aliases_jump_to_their_declaration_and_declarations_to_their_table() {
+    let sql = "select o|.total from orders o";
+    let at = caret(sql).0.rfind('o').unwrap();
+    assert_eq!(
+        def(sql),
+        Some(Target::Local {
+            kind: LocalKind::Alias,
+            range: at..at + 1
+        })
+    );
+    assert_eq!(
+        def("select o.total from orders o|"),
+        table_t("public", "orders")
+    );
+    assert_eq!(
+        def("select o.tot|al from orders o"),
+        column_t("public", "orders", "total")
+    );
+    assert_eq!(
+        def("select u.email from public.users as u where u.i|d = 1"),
+        column_t("public", "users", "id")
+    );
+    // A table named in FROM qualifies its columns.
+    assert_eq!(
+        def("select orders.sta|tus from orders"),
+        column_t("public", "orders", "status")
+    );
+    assert_eq!(
+        def("select ord|ers.status from orders"),
+        table_t("public", "orders")
+    );
+    assert_eq!(
+        def("select public.orders.to|tal from public.orders"),
+        column_t("public", "orders", "total")
+    );
+}
+
+#[test]
+fn bare_columns_resolve_to_a_table_of_the_statement() {
+    assert_eq!(
+        def("select ema|il from users"),
+        column_t("public", "users", "email")
+    );
+    assert_eq!(
+        def("select email from users u join orders o on o.user_id = u.id where tot|al > 0"),
+        column_t("public", "orders", "total")
+    );
+    assert_eq!(def("select nope| from users"), None);
+}
+
+#[test]
+fn ctes_and_output_columns_are_local() {
+    let sql = "with totals as (select 1) select * from tot|als";
+    let (s, _) = caret(sql);
+    let at = s.find("totals").unwrap();
+    assert_eq!(
+        def(sql),
+        Some(Target::Local {
+            kind: LocalKind::Cte,
+            range: at..at + 6
+        })
+    );
+    // Column lists and MATERIALIZED, a second CTE after a comma.
+    let sql = "with a(x) as materialized (select 1), b as not materialized (select 2) \
+               select * from a, b|";
+    let (s, _) = caret(sql);
+    let at = s.find("b as").unwrap();
+    assert_eq!(
+        def(sql),
+        Some(Target::Local {
+            kind: LocalKind::Cte,
+            range: at..at + 1
+        })
+    );
+    // t.col of a CTE: the CTE.
+    let sql = "with t as (select 1 as v) select t.v| from t";
+    let (s, _) = caret(sql);
+    let at = s.find("t as").unwrap();
+    assert_eq!(
+        def(sql),
+        Some(Target::Local {
+            kind: LocalKind::Cte,
+            range: at..at + 1
+        })
+    );
+    let sql = "select sum(total) as revenue from orders order by reve|nue";
+    let (s, _) = caret(sql);
+    let at = s.find("revenue").unwrap();
+    assert_eq!(
+        def(sql),
+        Some(Target::Local {
+            kind: LocalKind::Output,
+            range: at..at + 7
+        })
+    );
+}
+
+#[test]
+fn functions_keywords_and_other_statements_resolve_to_nothing() {
+    assert_eq!(def("select cou|nt(*) from orders"), None);
+    assert_eq!(def("sel|ect 1"), None);
+    assert_eq!(def("select 1 |"), None);
+    assert_eq!(def("select now()::te|xt"), None);
+    // The alias lives in another statement.
+    assert_eq!(def("select 1 from orders o; select o|.id"), None);
+    assert_eq!(def("-- from orde|rs\nselect 1"), None);
+}
+
+// --- usages and rename -------------------------------------------------------
+
+fn texts(sql: &str, ranges: &[Range<usize>]) -> Vec<String> {
+    ranges.iter().map(|r| sql[r.clone()].to_owned()).collect()
+}
+
+#[test]
+fn usages_of_an_alias_a_column_and_a_cte() {
+    let (sql, pos) =
+        caret("select o.id, o.total from orders o| where o.total > 1; select o from x o");
+    let u = usages_at(&sql, pos, &schemas(), &ResolveOptions::default());
+    assert_eq!(texts(&sql, &u), ["o", "o", "o", "o"]);
+    assert!(
+        u.iter().all(|r| r.end < sql.find(';').unwrap()),
+        "same statement only"
+    );
+
+    let (sql, pos) = caret("select o.total, total from orders o where o.tot|al > 1");
+    let u = usages_at(&sql, pos, &schemas(), &ResolveOptions::default());
+    assert_eq!(texts(&sql, &u), ["total", "total", "total"]);
+
+    let (sql, pos) = caret("with t| as (select 1) select * from t join t t2 on true");
+    let u = usages_at(&sql, pos, &schemas(), &ResolveOptions::default());
+    assert_eq!(texts(&sql, &u), ["t", "t", "t"]);
+
+    let (sql, pos) = caret("select cou|nt(*) from orders");
+    assert!(usages_at(&sql, pos, &schemas(), &ResolveOptions::default()).is_empty());
+}
+
+#[test]
+fn rename_covers_locals_only() {
+    let (sql, pos) = caret("select o.id from orders o| where o.total > 1");
+    let r = rename_ranges(&sql, pos, &schemas(), &ResolveOptions::default()).unwrap();
+    assert_eq!(texts(&sql, &r), ["o", "o", "o"]);
+
+    let (sql, pos) = caret("with tot|als as (select 1) select * from totals");
+    let r = rename_ranges(&sql, pos, &schemas(), &ResolveOptions::default()).unwrap();
+    assert_eq!(r.len(), 2);
+
+    let (sql, pos) = caret("select * from ord|ers");
+    assert_eq!(
+        rename_ranges(&sql, pos, &schemas(), &ResolveOptions::default()),
+        None
+    );
+}
+
+// --- warnings ---------------------------------------------------------------
+
+fn problems_in(sql: &str, schemas: &[Schema], opts: &ResolveOptions) -> Vec<(String, String)> {
+    unresolved(sql, schemas, opts)
+        .into_iter()
+        .map(|p| (sql[p.range].to_owned(), p.message))
+        .collect()
+}
+
+fn problems(sql: &str) -> Vec<(String, String)> {
+    problems_in(sql, &schemas(), &ResolveOptions::default())
+}
+
+fn flagged(sql: &str) -> Vec<String> {
+    problems(sql).into_iter().map(|p| p.0).collect()
+}
+
+#[test]
+fn unknown_tables_are_flagged() {
+    assert_eq!(
+        problems("select * from orderz"),
+        [("orderz".to_owned(), "Unknown table “orderz”".to_owned())]
+    );
+    assert_eq!(
+        problems("select * from billing.nope"),
+        [(
+            "nope".to_owned(),
+            "Unknown table “nope” in schema “billing”".to_owned()
+        )]
+    );
+    assert_eq!(flagged("insert into nope (a) values (1)"), ["nope"]);
+    assert_eq!(flagged("update nope set a = 1"), ["nope"]);
+    assert_eq!(flagged("delete from nope where true"), ["nope"]);
+    assert_eq!(flagged("select 1 from users join nope on true"), ["nope"]);
+    assert_eq!(flagged("explain analyze select * from nope"), ["nope"]);
+    assert_eq!(flagged("create view v as select * from nope"), ["nope"]);
+    assert_eq!(flagged("select 1;\nselect * from \"Nope\""), ["\"Nope\""]);
+}
+
+#[test]
+fn unknown_columns_are_flagged() {
+    assert_eq!(
+        problems("select o.totl from orders o"),
+        [(
+            "totl".to_owned(),
+            "Unknown column “totl” in table public.orders".to_owned()
+        )]
+    );
+    assert_eq!(flagged("select orders.nope from orders"), ["nope"]);
+    assert_eq!(
+        problems("select emial from users"),
+        [("emial".to_owned(), "Unknown column “emial”".to_owned())]
+    );
+    assert_eq!(
+        flagged("update users set emial = 'x' where id = 1"),
+        ["emial"]
+    );
+    assert_eq!(
+        flagged("insert into orders (id, totl) values (1, 2)"),
+        ["totl"]
+    );
+    assert_eq!(
+        flagged("select u.email, o.nope, missing from users u join orders o on o.user_id = u.id"),
+        ["nope", "missing"]
+    );
+    assert_eq!(flagged("select id from users where emial = 'x'"), ["emial"]);
+    assert_eq!(
+        flagged("select * from users u join orders o on o.user_id = u.id where u.emial = 1"),
+        ["emial"]
+    );
+}
+
+/// The warnings must never cry wolf: each of these is valid SQL (or can't
+/// be judged without a parser or a catalog that isn't loaded).
+#[test]
+fn no_false_positives() {
+    let ok = [
+        // CTEs, with column lists, MATERIALIZED, recursive.
+        "with t as (select 1 as x) select x from t",
+        "with t(a) as (select 1) select a from t",
+        "with t as materialized (select 1) select * from t",
+        "with recursive r(n) as (select 1 union all select n + 1 from r where n < 5) select n from r",
+        // Aliases, output columns, implicit aliases.
+        "select u.id from users u",
+        "select total as t2 from orders order by t2",
+        "select count(*) n from orders order by n",
+        "select case when total > 1 then 'a' else 'b' end bucket from orders order by bucket",
+        "select status s, count(*) from orders group by s",
+        // Functions, in FROM too.
+        "select * from generate_series(1, 3) g",
+        "select now(), count(*) from users",
+        "select * from unnest(array[1, 2]) as x(n)",
+        "select extract(epoch from created_at) from users",
+        "select substring(email from 2 for 3), trim(both ' ' from email) from users",
+        "select date_part('year', created_at) from users",
+        "select make_interval(days => 1) from users",
+        // Catalog schemas, pg_ names.
+        "select * from information_schema.tables",
+        "select * from pg_catalog.pg_class",
+        "select * from pg_tables",
+        "select relname from pg_class",
+        // Tables the script makes.
+        "create temp table tmp as select 1 as a; select a, zzz from tmp",
+        "select * into newt from users; select whatever from newt",
+        "create table if not exists public.made (id int); insert into made (id, x) values (1, 2)",
+        "create or replace view v2 as select 1 as x; select x, y from v2",
+        "alter table users add column nickname text; select nickname from users",
+        "alter table users rename to people; select * from people",
+        // Schemas that aren't loaded; a moved search path.
+        "select * from other.thing",
+        "select a.b.c.d from users",
+        "set search_path to elsewhere; select * from thing",
+        // Values, types, specials.
+        "select date '2020-01-01', current_date, current_user, localtimestamp from users",
+        "select id::text, cast(id as text), id::numeric(12, 2) from users",
+        "select ctid, xmin, tableoid from users",
+        "select * from users where email is distinct from 'x'",
+        "select * from users where email is not distinct from 'x'",
+        "select * from orders where total > any (array[1, 2])",
+        "select interval '1 day', true, false, null from users",
+        "select email collate \"C\" from users",
+        "select email from users order by email desc nulls last limit 10 offset 5",
+        "select row_number() over w from users window w as (order by id)",
+        "select u from users u",
+        "select users from users",
+        "select payload ->> 'channel' from users",
+        // Locks and upserts.
+        "select * from orders for update of orders",
+        "select * from orders for no key update",
+        "insert into orders (id, user_id) values (1, 2) on conflict (id) do update set total = excluded.total",
+        "insert into orders (id) values (1) on conflict on constraint orders_pkey do nothing",
+        "insert into orders (id, user_id) select id, id from users",
+        // Joins the scope can't fully see: no bare-column checks.
+        "select * from users join orders using (id)",
+        "select amount from users u join orders o on o.user_id = u.id, billing.invoices i",
+        "select whatever from users u, lateral (select 1 as v) x",
+        "delete from orders using users where orders.user_id = users.id and whatever = 1",
+        "select whatever from (select 1 as whatever) s",
+        "select * from users u where exists (select 1 from orders o where o.user_id = u.id)",
+        "select (select max(total) from orders o2 where o2.user_id = u.id) from users u",
+        // Unknown qualifiers aren't judged.
+        "select x.id from users",
+        "select new.id, old.id from users",
+        // DDL and other statements.
+        "create table foo (id int); drop table bar; truncate baz; grant select on users to bob",
+        "revoke all on users from bob",
+        "create index on users (lower(email))",
+        "comment on table users is 'x'",
+        "select 1",
+        "values (1, 2)",
+        "table users",
+        // Strings, comments, parameters.
+        "select 'from nowhere' from users -- from nope\n",
+        "select /* from nope */ email from users where id = $1",
+        "select email from users where id = :id",
+        "begin; select 1; commit",
+        // Quoted identifiers.
+        "select \"Email\" from \"Users\"",
+        "select * from \"public\".\"orders\"",
+        "select email as \"E-mail\" from users",
+        // More shapes.
+        "select email from users where id in (select user_id from orders)",
+        "update orders set total = 0 from users where users.id = orders.user_id",
+        "with x as (select 1) insert into orders select * from x",
+        "select * from users natural join orders",
+        "select id from users union select id from orders",
+        "select json_build_object('a', email), coalesce(email, '') from users",
+        "insert into users default values",
+        "select * from users tablesample system (10)",
+        "select percentile_cont(0.5) within group (order by total) from orders",
+        "select id from users order by id fetch first 5 rows only",
+        "select email from users group by 1 having count(*) > 1",
+        "select * from users where (id, email) = (1, 'x')",
+        "select 'a;b' from users; select 1",
+        "select * from orders for update skip locked",
+    ];
+    let wrong: Vec<_> = ok
+        .iter()
+        .map(|sql| (sql, problems(sql)))
+        .filter(|(_, p)| !p.is_empty())
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn nothing_is_flagged_without_a_loaded_catalog() {
+    assert!(unresolved("select * from nope", &[], &ResolveOptions::default()).is_empty());
+    // Only `billing` loaded: unqualified names may live in `public`.
+    let billing: Vec<Schema> = schemas()
+        .into_iter()
+        .filter(|s| s.name == "billing")
+        .collect();
+    assert_eq!(
+        problems_in(
+            "select * from nope; select * from billing.nope2",
+            &billing,
+            &ResolveOptions::default()
+        )
+        .into_iter()
+        .map(|p| p.0)
+        .collect::<Vec<_>>(),
+        ["nope2"]
+    );
+    // A search path that is loaded checks unqualified names again; the
+    // default schema alone doesn't (it isn't where the server looks).
+    let opts = ResolveOptions {
+        default_schema: Some("billing".into()),
+        ..ResolveOptions::default()
+    };
+    assert_eq!(problems_in("select * from nope", &billing, &opts), []);
+    let opts = ResolveOptions {
+        search_path: vec!["billing".into()],
+        ..ResolveOptions::default()
+    };
+    assert_eq!(
+        problems_in("select * from nope", &billing, &opts)
+            .into_iter()
+            .map(|p| p.0)
+            .collect::<Vec<_>>(),
+        ["nope"]
+    );
+}
+
+#[test]
+fn snowflake_names_fold_to_upper_case() {
+    let sf = vec![schema("PUBLIC", vec![table("ORDERS", &["ID", "TOTAL"])])];
+    let opts = ResolveOptions {
+        default_schema: Some("PUBLIC".into()),
+        search_path: vec!["PUBLIC".into()],
+        dialect: Dialect::Snowflake,
+    };
+    assert_eq!(problems_in("select id, total from orders", &sf, &opts), []);
+    assert_eq!(
+        problems_in(
+            "select o.nope from Orders o; select * from nope",
+            &sf,
+            &opts
+        )
+        .into_iter()
+        .map(|p| p.0)
+        .collect::<Vec<_>>(),
+        ["nope", "nope"]
+    );
+    // The session's schema unknown (no search path): only qualified names.
+    let unknown = ResolveOptions {
+        search_path: Vec::new(),
+        default_schema: None,
+        dialect: Dialect::Snowflake,
+    };
+    assert_eq!(
+        problems_in(
+            "select nope from orders; select * from nope; select * from public.nope",
+            &sf,
+            &unknown
+        )
+        .into_iter()
+        .map(|p| p.0)
+        .collect::<Vec<_>>(),
+        ["nope"]
+    );
+    // USE moves the default schema.
+    assert_eq!(
+        problems_in("use schema other; select * from nope", &sf, &opts),
+        []
+    );
+}
+
+#[test]
+fn describe_shows_a_columns_type_and_its_table() {
+    let mut s = schemas();
+    let orders = &mut s[0].tables[1];
+    orders.rows = 98_120;
+    orders.columns[0] = Column {
+        name: "id".into(),
+        ty: "bigint".into(),
+        pk: true,
+        default: Some("nextval('orders_id_seq'::regclass)".into()),
+        ..Column::default()
+    };
+    orders.columns[1] = Column {
+        name: "user_id".into(),
+        ty: "integer".into(),
+        nullable: false,
+        ..Column::default()
+    };
+    orders.columns[2] = Column {
+        name: "total".into(),
+        ty: "numeric(10,2)".into(),
+        nullable: true,
+        ..Column::default()
+    };
+    let opts = ResolveOptions::default();
+    let hover = |sql: &str, at: &str| {
+        let pos = sql.find(at).unwrap() + 1;
+        let def = definition_at(sql, pos, &s, &opts).unwrap();
+        describe(&def.target, &s).unwrap()
+    };
+    let sql = "select o.total, o.user_id, id from orders o";
+    assert_eq!(
+        hover(sql, "total"),
+        "`total` **numeric(10,2)**\n\ncolumn of table `public.orders`"
+    );
+    assert_eq!(
+        hover(sql, "user_id"),
+        "`user_id` **integer** · not null\n\ncolumn of table `public.orders`"
+    );
+    assert_eq!(
+        hover(sql, "id from"),
+        "`id` **bigint** · primary key · default `nextval('orders_id_seq'::regclass)`\n\n\
+         column of table `public.orders`"
+    );
+    assert_eq!(
+        hover(sql, "orders o"),
+        "table `public.orders`\n\n4 columns · ~98k rows"
+    );
+    assert_eq!(
+        hover("select id from active_users", "active_users"),
+        "view `public.active_users`\n\n2 columns"
+    );
+    // A local name has no card.
+    let def = definition_at(sql, sql.find("o.total").unwrap(), &s, &opts).unwrap();
+    assert_eq!(describe(&def.target, &s), None);
+}

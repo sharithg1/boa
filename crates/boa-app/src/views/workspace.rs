@@ -58,10 +58,15 @@ pub const TOOL_BUTTON: gpui::Pixels = px(28.);
 pub const ROW_FILTER_PLACEHOLDER: &str = "Find in loaded rows";
 
 /// What the workspace reports to the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceEvent {
     /// The focused console's caret (status bar), None when it has none.
     Caret(Option<CaretPos>),
+    /// Go to Declaration in a console of `key` named a catalog object.
+    Reveal {
+        key: DbKey,
+        target: boa_core::sql::Target,
+    },
 }
 
 struct ConsolePane {
@@ -304,6 +309,7 @@ impl Workspace {
         });
         let run_console = console.clone();
         let text_console = console.clone();
+        let reveal_key = key.clone();
         let subscriptions = vec![
             cx.subscribe(&editor, move |_, _, event: &RunStatement, cx| {
                 let sql = event.sql.clone();
@@ -321,6 +327,10 @@ impl Workspace {
                         }
                     }
                     SqlEditorEvent::Caret(caret) => cx.emit(WorkspaceEvent::Caret(*caret)),
+                    SqlEditorEvent::Reveal(target) => cx.emit(WorkspaceEvent::Reveal {
+                        key: reveal_key.clone(),
+                        target: target.clone(),
+                    }),
                 },
             ),
             cx.subscribe(console, |_, console, event: &ConsoleEvent, cx| {

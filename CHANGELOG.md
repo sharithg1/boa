@@ -17,6 +17,10 @@ New shows it again).
 ### New
 
 - The Database Explorer shows more of a PostgreSQL database: materialized views in their own folder, functions and procedures (with their signatures), sequences, types (enums with their labels, domains and composite types), each table's triggers and the database's extensions. Double-click one, or use Show DDL from its menu, to see its definition in a new console.
+- Consoles have find and replace: Cmd+F finds, Cmd+R (or Cmd+Option+F) replaces, Cmd+G and Cmd+Shift+G go to the next and previous match, with match case, whole words and regular expressions; Replace All is a single undo.
+- Cmd+B or Cmd+click on a name in a SQL console goes to its declaration: an alias or CTE jumps to where the statement defines it, and a table, view or column is shown in the Database Explorer and its table opens.
+- Hovering a column in a SQL console shows its type (and whether it's a primary key, not null or has a default) and its table; hovering a table shows its column and row counts.
+- SQL consoles underline tables and columns that the loaded catalog doesn't have, with the reason on hover, highlight the other uses of the name under the caret, and rename an alias or CTE in place with Shift+F6.
 
 ### Fixed
 

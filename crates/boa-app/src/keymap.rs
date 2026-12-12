@@ -6,7 +6,8 @@
 //! |---|---|---|
 //! | (none) | | app keys: ⌘Q, ⌘M, ⌘H, ⌥⌘H, ⌃⌘F (a binding without a context counts as the deepest: never bind one a view also binds) |
 //! | [`WORKSPACE`] | the main window's root view | the global shortcuts of App.tsx, and ⌘⌥T (colour theme; VS Code's ⌘K ⌘T would make ⌘K wait for a second key) |
-//! | [`SQL_EDITOR`] | the console editor | ⌘↵, Ctrl+Space, Tab (in `SqlEditor > Input`); ↑ ↓ PgUp PgDn Enter Esc in `SqlCompletion > Input`, ↑ ↓ Enter Esc in `StatementChooser > Input`, while open |
+//! | [`SQL_EDITOR`] | the console editor | ⌘↵, Ctrl+Space, Tab, ⌘F, ⌘R / ⌘⌥F, ⌘G / ⌘⇧G, ⌘B, ⇧F6 (in `SqlEditor > Input`); ↑ ↓ PgUp PgDn Enter Esc in `SqlCompletion > Input`, ↑ ↓ Enter Esc in `StatementChooser > Input`, Esc in `SqlFindOpen > Input`, while open |
+//! | `SqlFind` / `SqlReplace` | the console's find bar (outside the `SqlEditor` node) | Enter ⇧Enter ⌘G ⌘⇧G Esc Tab ⇧Tab ⌘F ⌘R ⌥⌘C ⌥⌘W ⌥⌘X ⌥⌘Enter / Enter ⌘Enter in the replace field |
 //! | [`RESULT_GRID`] / [`GRID_CELL_EDITOR`] | the result grid / its inline input | DataGrid.tsx keys |
 //! | [`VALUE_EDITOR`] / [`JSON_VIEWER`] | value editor / JSON viewer | ⌘↵, Esc / Esc |
 //! | [`FILTER_BAR`] | table filter bar (Phase 5) | Enter, Esc |
@@ -223,7 +224,24 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-enter", RunOrArm, editor_input),
         KeyBinding::new("ctrl-space", TriggerCompletion, editor_input),
         KeyBinding::new("tab", AcceptCompletionOrIndent, editor_input),
+        // Find / replace (DataGrip's keys; gpui-component's own ⌘F / ⌘⇧F
+        // search panel is never opened: these are bound later).
+        KeyBinding::new("cmd-f", FindInConsole, editor_input),
+        KeyBinding::new("cmd-alt-f", ReplaceInConsole, editor_input),
+        KeyBinding::new("cmd-r", ReplaceInConsole, editor_input),
+        KeyBinding::new("cmd-g", FindNext, editor_input),
+        KeyBinding::new("cmd-shift-g", FindPrevious, editor_input),
+        // DataGrip's navigation keys.
+        KeyBinding::new("cmd-b", GoToDeclaration, editor_input),
+        KeyBinding::new("shift-f6", RenameInStatement, editor_input),
     ]);
+    // Esc in the editor while the find bar is open closes it. Bound before
+    // the completion's and the chooser's Esc, which win while those are open.
+    keys.push(KeyBinding::new(
+        "escape",
+        CloseFind,
+        Some("SqlFindOpen > Input"),
+    ));
     let completing = Some("SqlCompletion > Input");
     keys.extend([
         KeyBinding::new("up", SelectPrevious, completing),
@@ -241,6 +259,29 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNext, armed),
         KeyBinding::new("enter", Confirm, armed),
         KeyBinding::new("escape", Dismiss, armed),
+    ]);
+    // The console's find bar (`editor::find`), over the Input's own keys.
+    let find = Some("SqlFind > Input");
+    keys.extend([
+        KeyBinding::new("enter", FindNext, find),
+        KeyBinding::new("shift-enter", FindPrevious, find),
+        KeyBinding::new("cmd-g", FindNext, find),
+        KeyBinding::new("cmd-shift-g", FindPrevious, find),
+        KeyBinding::new("escape", CloseFind, find),
+        KeyBinding::new("tab", SwitchFindField, find),
+        KeyBinding::new("shift-tab", SwitchFindField, find),
+        KeyBinding::new("cmd-f", FindInConsole, find),
+        KeyBinding::new("cmd-alt-f", ReplaceInConsole, find),
+        KeyBinding::new("cmd-r", ReplaceInConsole, find),
+        KeyBinding::new("cmd-alt-c", ToggleFindCase, find),
+        KeyBinding::new("cmd-alt-w", ToggleFindWholeWord, find),
+        KeyBinding::new("cmd-alt-x", ToggleFindRegex, find),
+        KeyBinding::new("cmd-alt-enter", ReplaceAllMatches, find),
+    ]);
+    let replace = Some("SqlReplace > Input");
+    keys.extend([
+        KeyBinding::new("enter", ReplaceMatch, replace),
+        KeyBinding::new("cmd-enter", ReplaceAllMatches, replace),
     ]);
 
     // Result grid (DataGrid.tsx). The edit keys take ⌘ or Ctrl

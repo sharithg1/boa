@@ -597,3 +597,421 @@ fn ime_composition_commits_into_the_buffer(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(f.ran(), vec!["select '한'".to_owned()]);
 }
+
+// ── Find / replace ───────────────────────────────────────────────────────────
+
+impl Fixture {
+    fn find<R>(&self, cx: &mut VisualTestContext, f: impl FnOnce(&find::Find) -> R) -> R {
+        cx.update(|_, cx| f(self.editor.read(cx).find().expect("find bar built")))
+    }
+
+    fn find_open(&self, cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| self.editor.read(cx).find_open())
+    }
+
+    fn selection(&self, cx: &mut VisualTestContext) -> Range<usize> {
+        let state = self.state(cx);
+        cx.update(|_, cx| state.read(cx).selected_range())
+    }
+
+    fn editor_focused(&self, cx: &mut VisualTestContext) -> bool {
+        let state = self.state(cx);
+        cx.update(|window, cx| state.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn query_focused(&self, cx: &mut VisualTestContext) -> bool {
+        let query = self.find(cx, |f| f.query.clone());
+        cx.update(|window, cx| query.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn label(&self, cx: &mut VisualTestContext) -> String {
+        let editor = self.editor.clone();
+        cx.update(|_, cx| editor.read(cx).find().expect("find").label(cx))
+    }
+}
+
+const FIND_SQL: &str = "select id, name from users;\nselect ID from orders where user_id = 1;\n";
+
+/// All byte offsets of `needle` in `hay`.
+fn all(hay: &str, needle: &str) -> Vec<Range<usize>> {
+    hay.match_indices(needle)
+        .map(|(i, m)| i..i + m.len())
+        .collect()
+}
+
+#[gpui::test]
+fn cmd_f_searches_as_you_type_and_cmd_g_walks_the_matches(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.set(FIND_SQL, 0..0, cx);
+    press(cx, "cmd-f");
+    assert!(f.find_open(cx));
+    assert!(f.query_focused(cx), "⌘F focuses the query");
+    cx.simulate_input("id");
+    settle(cx);
+    // Case-insensitive by default: id, ID, the id in user_id.
+    let ids = all(&FIND_SQL.to_lowercase(), "id");
+    assert_eq!(f.find(cx, |f| f.matches.clone()), ids);
+    assert_eq!(f.label(cx), "1 of 3");
+    // Searching as you type selects the first match from the caret.
+    assert_eq!(f.selection(cx), ids[0]);
+    // Enter / ⌘G: next; ⇧Enter / ⌘⇧G: previous, wrapping. The query keeps the focus.
+    press(cx, "enter");
+    assert_eq!(f.selection(cx), ids[1]);
+    press(cx, "cmd-g");
+    assert_eq!(f.selection(cx), ids[2]);
+    assert_eq!(f.label(cx), "3 of 3");
+    press(cx, "cmd-g");
+    assert_eq!(f.selection(cx), ids[0], "wraps");
+    press(cx, "shift-enter");
+    assert_eq!(f.selection(cx), ids[2]);
+    assert!(f.query_focused(cx));
+    // The text never changed (Enter typed no newline into the editor).
+    assert_eq!(f.text(cx), FIND_SQL);
+    // Esc closes the bar; the editor has the focus and the match selected.
+    press(cx, "escape");
+    assert!(!f.find_open(cx));
+    assert!(f.editor_focused(cx));
+    assert_eq!(f.selection(cx), ids[2]);
+    // ⌘G in the editor goes on with the last query (and shows the bar).
+    press(cx, "cmd-g");
+    assert_eq!(f.selection(cx), ids[0]);
+    assert!(f.find_open(cx));
+    assert!(f.editor_focused(cx), "the focus stays in the editor");
+    // Esc in the editor closes it too.
+    press(cx, "escape");
+    assert!(!f.find_open(cx));
+}
+
+#[gpui::test]
+fn the_selection_seeds_the_query_and_toggles_narrow_the_matches(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let at = FIND_SQL.find("ID").unwrap();
+    f.set(FIND_SQL, at..at + 2, cx);
+    press(cx, "cmd-f");
+    assert_eq!(
+        f.find(cx, |f| f.query.clone())
+            .read_with(cx, |q, _| q.value()),
+        "ID"
+    );
+    assert_eq!(f.find(cx, |f| f.matches.len()), 3);
+    // ⌥⌘C: match case.
+    press(cx, "cmd-alt-c");
+    assert!(f.find(cx, |f| f.opts.case_sensitive));
+    assert_eq!(f.find(cx, |f| f.matches.clone()), vec![at..at + 2]);
+    press(cx, "cmd-alt-c");
+    // ⌥⌘W: whole words (not user_id).
+    press(cx, "cmd-alt-w");
+    assert_eq!(f.find(cx, |f| f.matches.len()), 2);
+    press(cx, "cmd-alt-w");
+    // ⌥⌘X: regex; a bad one shows its error and no matches.
+    press(cx, "cmd-alt-x");
+    assert!(f.find(cx, |f| f.opts.regex));
+    let query = f.find(cx, |f| f.query.clone());
+    cx.update(|window, cx| query.update(cx, |q, cx| q.set_value("user_(", window, cx)));
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.refresh_find(true, cx)));
+    settle(cx);
+    assert!(f.find(cx, |f| f.error.is_some()));
+    assert!(f.find(cx, |f| f.matches.is_empty()));
+    cx.update(|window, cx| query.update(cx, |q, cx| q.set_value(r"\bi[a-z]\b", window, cx)));
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.refresh_find(true, cx)));
+    settle(cx);
+    assert_eq!(f.find(cx, |f| f.error.clone()), None);
+    assert_eq!(f.find(cx, |f| f.matches.len()), 2, "id and ID");
+}
+
+#[gpui::test]
+fn replace_one_then_all_in_one_undo_step(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.set(FIND_SQL, 0..0, cx);
+    // ⌘R opens the bar with the replace field.
+    press(cx, "cmd-r");
+    assert!(f.find(cx, |f| f.replacing));
+    cx.simulate_input("select");
+    settle(cx);
+    assert_eq!(f.find(cx, |f| f.matches.len()), 2);
+    // Tab: the replace field.
+    press(cx, "tab");
+    assert!(!f.query_focused(cx));
+    cx.simulate_input("SELECT");
+    settle(cx);
+    // Enter replaces the current match and selects the next.
+    press(cx, "enter");
+    let once = FIND_SQL.replacen("select", "SELECT", 1);
+    assert_eq!(f.text(cx), once);
+    let second = once.rfind("select").unwrap();
+    assert_eq!(f.selection(cx), second..second + 6);
+    // Case-insensitive: the replacement matches too.
+    assert_eq!(f.label(cx), "2 of 2");
+    // Undo the single replacement first: back to the original.
+    let state = f.state(cx);
+    cx.update(|window, cx| {
+        state.update(cx, |s, cx| s.focus(window, cx));
+    });
+    settle(cx);
+    cx.simulate_keystrokes("cmd-z");
+    settle(cx);
+    assert_eq!(f.text(cx), FIND_SQL);
+    // ⌘R again (the bar is open): ⌘Enter in the replace field replaces all.
+    press(cx, "cmd-r");
+    press(cx, "tab");
+    press(cx, "cmd-enter");
+    assert_eq!(f.text(cx), FIND_SQL.replace("select", "SELECT"));
+    assert_eq!(f.label(cx), "Replaced 2");
+    // One ⌘Z undoes all of them.
+    cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    settle(cx);
+    cx.simulate_keystrokes("cmd-z");
+    settle(cx);
+    assert_eq!(f.text(cx), FIND_SQL);
+}
+
+#[gpui::test]
+fn regex_replace_expands_groups_and_edits_update_the_matches(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.set(FIND_SQL, 0..0, cx);
+    press(cx, "cmd-r");
+    press(cx, "cmd-alt-x");
+    cx.simulate_input(r"from (\w+)");
+    settle(cx);
+    press(cx, "tab");
+    cx.simulate_input("from public.$1");
+    settle(cx);
+    press(cx, "cmd-alt-enter");
+    assert_eq!(
+        f.text(cx),
+        FIND_SQL
+            .replace("from users", "from public.users")
+            .replace("from orders", "from public.orders")
+    );
+    // Typing in the editor keeps the counts current.
+    press(cx, "escape");
+    press(cx, "cmd-f");
+    let query = f.find(cx, |f| f.query.clone());
+    cx.update(|window, cx| query.update(cx, |q, cx| q.set_value("public", window, cx)));
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.refresh_find(true, cx)));
+    settle(cx);
+    assert_eq!(f.find(cx, |f| f.matches.len()), 2);
+    let state = f.state(cx);
+    cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    f.caret_to(0, cx);
+    cx.simulate_input("-- public\n");
+    settle(cx);
+    assert_eq!(f.find(cx, |f| f.matches.len()), 3);
+}
+
+#[gpui::test]
+fn find_works_in_a_redis_console(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.set_redis(true, cx)));
+    f.set("GET user:1\nSET user:2 x\n", 0..0, cx);
+    press(cx, "cmd-f");
+    cx.simulate_input("user");
+    settle(cx);
+    assert_eq!(f.label(cx), "1 of 2");
+}
+
+// ── Navigation ───────────────────────────────────────────────────────────────
+
+const NAV_SQL: &str = "select o.total, c.name from orders o join customers c on c.id = o.customer_id where o.totl > 0;\nselect * from nowhere;\n";
+
+/// The editor's hover request for byte `at`, made as the editor makes it:
+/// while its state is being updated.
+fn rest_at(
+    f: &Fixture,
+    at: usize,
+    cx: &mut VisualTestContext,
+) -> gpui::Task<anyhow::Result<Option<lsp_types::Hover>>> {
+    let state = f.state(cx);
+    cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            let provider = s.lsp_mut().hover_provider.clone().unwrap();
+            let rope = s.text().clone();
+            provider.hover(&rope, at, window, cx)
+        })
+    })
+}
+
+/// Rests the mouse at byte `at` (the editor's hover provider, then
+/// [`nav::HOVER_DELAY`]) and returns the card's text.
+fn hover_at(f: &Fixture, at: usize, cx: &mut VisualTestContext) -> Option<String> {
+    let task = rest_at(f, at, cx);
+    cx.executor().advance_clock(nav::HOVER_DELAY);
+    settle(cx);
+    // Never gpui-component's own (small) popover.
+    assert_eq!(futures::executor::block_on(task).unwrap(), None);
+    cx.update(|_, cx| f.editor.read(cx).hover_card().map(str::to_owned))
+}
+
+/// Records the editor's [`SqlEditorEvent::Reveal`]s.
+fn reveals(f: &Fixture, cx: &mut VisualTestContext) -> (Rc<RefCell<Vec<Target>>>, Subscription) {
+    let seen: Rc<RefCell<Vec<Target>>> = Rc::default();
+    let sub = cx.update(|_, cx| {
+        let seen = seen.clone();
+        cx.subscribe(&f.editor, move |_, event: &SqlEditorEvent, _| {
+            if let SqlEditorEvent::Reveal(t) = event {
+                seen.borrow_mut().push(t.clone());
+            }
+        })
+    });
+    (seen, sub)
+}
+
+#[gpui::test]
+fn cmd_b_jumps_to_an_alias_and_reveals_tables_and_columns(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.with_demo_catalog(cx);
+    let (seen, _sub) = reveals(&f, cx);
+    // On the `o` of `o.total`: its declaration (`orders o`) is selected.
+    f.set(NAV_SQL, 7..7, cx);
+    press(cx, "cmd-b");
+    let decl = NAV_SQL.find("orders o").unwrap() + "orders ".len();
+    assert_eq!(f.selection(cx), decl..decl + 1);
+    assert!(seen.borrow().is_empty());
+    // On `orders`: revealed (no edit, no move).
+    let at = NAV_SQL.find("orders").unwrap() + 2;
+    f.caret_to(at, cx);
+    press(cx, "cmd-b");
+    assert_eq!(
+        seen.borrow().last(),
+        Some(&Target::Table {
+            schema: "public".into(),
+            table: "orders".into(),
+            kind: boa_core::model::TableKind::Table,
+        })
+    );
+    // On a column: the column (the workspace opens its table).
+    let at = NAV_SQL.find("total").unwrap() + 1;
+    f.caret_to(at, cx);
+    press(cx, "cmd-b");
+    assert!(matches!(
+        seen.borrow().last(),
+        Some(Target::Column { column, table, .. }) if column == "total" && table == "orders"
+    ));
+    assert_eq!(f.text(cx), NAV_SQL);
+    // On a keyword nothing happens (and ⌘B inserts nothing).
+    f.caret_to(2, cx);
+    press(cx, "cmd-b");
+    assert_eq!(seen.borrow().len(), 2);
+    assert_eq!(f.text(cx), NAV_SQL);
+}
+
+#[gpui::test]
+fn unknown_names_get_warnings_once_the_catalog_is_loaded(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.set(NAV_SQL, 0..0, cx);
+    // No catalog yet: no warnings.
+    assert!(cx.update(|_, cx| f.editor.read(cx).problems().is_empty()));
+    f.with_demo_catalog(cx);
+    let problems = cx.update(|_, cx| f.editor.read(cx).problems().to_vec());
+    let texts: Vec<&str> = problems.iter().map(|(r, _)| &NAV_SQL[r.clone()]).collect();
+    assert_eq!(texts, ["totl", "nowhere"]);
+    assert_eq!(problems[1].1, "Unknown table “nowhere”");
+    // Painted as wavy underlines in the warning colour.
+    let warning = cx.update(|_, cx| cx.palette().status_wait);
+    let squiggles = cx.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window
+            .painted_underlines()
+            .into_iter()
+            .filter(|u| u.color == warning)
+            .count()
+    });
+    assert_eq!(squiggles, 2);
+    // Hovering one shows its message (the editor's hover provider).
+    let at = NAV_SQL.find("nowhere").unwrap() + 2;
+    assert_eq!(
+        hover_at(&f, at, cx).as_deref(),
+        Some("Unknown table “nowhere”")
+    );
+    // A fix clears its warning a moment after typing stops.
+    let at = NAV_SQL.find("totl").unwrap() + 3;
+    f.caret_to(at, cx);
+    cx.simulate_input("a");
+    settle(cx);
+    cx.executor().advance_clock(nav::WARN_DELAY * 2);
+    settle(cx);
+    let problems = cx.update(|_, cx| f.editor.read(cx).problems().to_vec());
+    assert_eq!(problems.len(), 1);
+    // A Redis console never warns.
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.set_redis(true, cx)));
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).problems().is_empty()));
+}
+
+#[gpui::test]
+fn usages_of_the_name_under_the_caret_are_highlighted(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.with_demo_catalog(cx);
+    f.set(NAV_SQL, 7..7, cx);
+    let usages = cx.update(|_, cx| f.editor.read(cx).usages().to_vec());
+    let texts: Vec<&str> = usages.iter().map(|r| &NAV_SQL[r.clone()]).collect();
+    assert_eq!(texts, ["o", "o", "o", "o"]);
+    // A keyword: none.
+    f.caret_to(2, cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).usages().is_empty()));
+}
+
+#[gpui::test]
+fn shift_f6_puts_a_cursor_on_each_occurrence_of_an_alias(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let sql = "select o.id from orders o where o.total > 1";
+    f.set(sql, 7..7, cx);
+    press(cx, "shift-f6");
+    // Typing renames every occurrence at once.
+    cx.simulate_input("ord");
+    settle(cx);
+    assert_eq!(
+        f.text(cx),
+        "select ord.id from orders ord where ord.total > 1"
+    );
+    // On a table, ⇧F6 does nothing.
+    f.set(sql, 18..18, cx);
+    press(cx, "shift-f6");
+    assert_eq!(f.selection(cx), 18..18);
+}
+
+#[gpui::test]
+fn hovering_a_column_shows_its_type(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.set(NAV_SQL, 0..0, cx);
+    f.with_demo_catalog(cx);
+    let at = |name: &str| NAV_SQL.find(name).unwrap() + 1;
+    assert_eq!(
+        hover_at(&f, at("total"), cx).as_deref(),
+        Some("`total` **numeric(12,2)**\n\ncolumn of table `public.orders`")
+    );
+    assert_eq!(
+        hover_at(&f, at("customers c"), cx).as_deref(),
+        Some("table `public.customers`\n\n5 columns · ~0 rows")
+    );
+    // Not before the delay; gone once the mouse rests elsewhere, or on typing.
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.set_hover_card(None, cx)));
+    rest_at(&f, at("total"), cx).detach();
+    cx.executor().advance_clock(nav::HOVER_DELAY / 2);
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    cx.executor().advance_clock(nav::HOVER_DELAY);
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_some()));
+    // Resting elsewhere hides it at once (the new card comes after the delay).
+    let join = rest_at(&f, at("join"), cx);
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    // (The editor drops a pending hover when the mouse moves on.)
+    drop(join);
+    // A caret move hides it, as does typing.
+    assert!(hover_at(&f, at("total"), cx).is_some());
+    f.caret_to(3, cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    assert!(hover_at(&f, at("total"), cx).is_some());
+    cx.simulate_input(" ");
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    f.set(NAV_SQL, 0..0, cx);
+    // An alias, a keyword: no card.
+    assert_eq!(hover_at(&f, at("o.total") - 1, cx), None);
+    assert_eq!(hover_at(&f, at("join"), cx), None);
+    // Redis: none.
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.set_redis(true, cx)));
+    assert_eq!(hover_at(&f, at("total"), cx), None);
+}

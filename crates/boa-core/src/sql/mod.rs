@@ -23,6 +23,7 @@ mod chars;
 pub mod complete;
 pub mod dialect;
 pub mod guard;
+pub mod resolve;
 pub mod statements;
 pub mod tokenize;
 
@@ -36,6 +37,10 @@ pub use dialect::Dialect;
 pub use guard::{
     ConfirmOptions, Risk, RiskKind, destructive_risks, destructive_risks_in, needs_confirm,
     read_only_escape, snowflake_opens_tx, snowflake_write,
+};
+pub use resolve::{
+    Definition, LocalKind, Problem, ResolveOptions, Target, definition_at, describe, rename_ranges,
+    unresolved, usages_at,
 };
 pub use statements::{
     Span, Statement, TextMetrics, preview, range_outline, range_path, split_statements,

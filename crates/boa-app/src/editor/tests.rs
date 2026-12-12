@@ -814,18 +814,32 @@ fn find_works_in_a_redis_console(cx: &mut TestAppContext) {
 
 const NAV_SQL: &str = "select o.total, c.name from orders o join customers c on c.id = o.customer_id where o.totl > 0;\nselect * from nowhere;\n";
 
-/// What the hover card says at byte `at` (the editor's hover provider).
-fn hover_at(f: &Fixture, at: usize, cx: &mut VisualTestContext) -> Option<String> {
+/// The editor's hover request for byte `at`, made as the editor makes it:
+/// while its state is being updated.
+fn rest_at(
+    f: &Fixture,
+    at: usize,
+    cx: &mut VisualTestContext,
+) -> gpui::Task<anyhow::Result<Option<lsp_types::Hover>>> {
     let state = f.state(cx);
-    let hover = cx.update(|window, cx| {
-        let provider = state.update(cx, |s, _| s.lsp_mut().hover_provider.clone().unwrap());
-        let rope = state.read(cx).text().clone();
-        provider.hover(&rope, at, window, cx)
-    });
-    match futures::executor::block_on(hover).unwrap()?.contents {
-        lsp_types::HoverContents::Markup(m) => Some(m.value),
-        other => panic!("{other:?}"),
-    }
+    cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            let provider = s.lsp_mut().hover_provider.clone().unwrap();
+            let rope = s.text().clone();
+            provider.hover(&rope, at, window, cx)
+        })
+    })
+}
+
+/// Rests the mouse at byte `at` (the editor's hover provider, then
+/// [`nav::HOVER_DELAY`]) and returns the card's text.
+fn hover_at(f: &Fixture, at: usize, cx: &mut VisualTestContext) -> Option<String> {
+    let task = rest_at(f, at, cx);
+    cx.executor().advance_clock(nav::HOVER_DELAY);
+    settle(cx);
+    // Never gpui-component's own (small) popover.
+    assert_eq!(futures::executor::block_on(task).unwrap(), None);
+    cx.update(|_, cx| f.editor.read(cx).hover_card().map(str::to_owned))
 }
 
 /// Records the editor's [`SqlEditorEvent::Reveal`]s.
@@ -970,6 +984,30 @@ fn hovering_a_column_shows_its_type(cx: &mut TestAppContext) {
         hover_at(&f, at("customers c"), cx).as_deref(),
         Some("table `public.customers`\n\n5 columns · ~0 rows")
     );
+    // Not before the delay; gone once the mouse rests elsewhere, or on typing.
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.set_hover_card(None, cx)));
+    rest_at(&f, at("total"), cx).detach();
+    cx.executor().advance_clock(nav::HOVER_DELAY / 2);
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    cx.executor().advance_clock(nav::HOVER_DELAY);
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_some()));
+    // Resting elsewhere hides it at once (the new card comes after the delay).
+    let join = rest_at(&f, at("join"), cx);
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    // (The editor drops a pending hover when the mouse moves on.)
+    drop(join);
+    // A caret move hides it, as does typing.
+    assert!(hover_at(&f, at("total"), cx).is_some());
+    f.caret_to(3, cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    assert!(hover_at(&f, at("total"), cx).is_some());
+    cx.simulate_input(" ");
+    settle(cx);
+    assert!(cx.update(|_, cx| f.editor.read(cx).hover_card().is_none()));
+    f.set(NAV_SQL, 0..0, cx);
     // An alias, a keyword: no card.
     assert_eq!(hover_at(&f, at("o.total") - 1, cx), None);
     assert_eq!(hover_at(&f, at("join"), cx), None);

@@ -96,22 +96,30 @@ pub fn typed_explain(statement: &str) -> Option<(ExplainMode, &str)> {
         {
             return Some((mode, skip_trivia(after)));
         }
-        // Options read word by word: a comment among them could hide what
-        // they say (`ANALYZE /* … */ FALSE`), so such an EXPLAIN runs as typed.
-        if options.contains("--") || options.contains("/*") {
+        // Options read word by word, so only plain ones: a comment or quotes
+        // among them could change what they say (`ANALYZE /* … */ FALSE`,
+        // `ANALYZE "false"`), and such an EXPLAIN runs as typed.
+        if options.contains("--") || options.contains("/*") || options.contains(['\'', '"']) {
             return None;
         }
         for option in options.split(',') {
             let mut words = option.split_whitespace();
             let name = words.next()?.to_ascii_lowercase();
-            let value = words
-                .next()
-                .map(|v| v.trim_matches('\'').to_ascii_lowercase());
-            let on = !matches!(value.as_deref(), Some("false" | "off" | "0"));
+            let value = words.next().map(str::to_ascii_lowercase);
+            if words.next().is_some() {
+                return None;
+            }
+            // Postgres's boolean spellings (`defGetBoolean`); any other value
+            // is left for the server to judge.
+            let on = || match value.as_deref() {
+                None | Some("true" | "on" | "1") => Some(true),
+                Some("false" | "off" | "0") => Some(false),
+                Some(_) => None,
+            };
             match name.as_str() {
-                "analyze" | "analyse" => analyze = on,
+                "analyze" | "analyse" => analyze = on()?,
                 "format" => return None,
-                "generic_plan" if on => return None,
+                "generic_plan" if on()? => return None,
                 _ => {}
             }
         }

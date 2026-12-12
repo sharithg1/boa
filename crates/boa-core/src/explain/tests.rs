@@ -541,6 +541,22 @@ fn typed_options_with_comments_run_as_typed() {
         typed_explain("explain (analyze -- x\n false) select 1"),
         None
     );
+    // Quoted values (`"false"` is an identifier Postgres reads as false),
+    // unknown spellings and extra words: left for the server, as typed.
+    for sql in [
+        r#"EXPLAIN (ANALYZE "false") SELECT pg_sleep(60)"#,
+        "explain (analyze 'false') select 1",
+        r#"explain ("analyze") select 1"#,
+        "explain (analyze maybe) select 1",
+        "explain (analyze false true) select 1",
+        "explain (generic_plan maybe) select $1",
+    ] {
+        assert_eq!(typed_explain(sql), None, "{sql}");
+    }
+    assert_eq!(
+        typed_explain("explain (ANALYZE OFF, costs off) select 1"),
+        Some((ExplainMode::Plan, "select 1"))
+    );
 }
 
 #[test]

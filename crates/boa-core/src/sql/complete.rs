@@ -1760,6 +1760,7 @@ mod tests {
             name: name.into(),
             kind,
             args: args.into(),
+            arg_types: String::new(),
             result: Some("integer".into()),
             language: "sql".into(),
         };

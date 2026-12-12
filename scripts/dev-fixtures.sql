@@ -399,6 +399,11 @@ CREATE TRIGGER counters_touch BEFORE INSERT OR UPDATE ON boa_fx.counters
     FOR EACH ROW EXECUTE FUNCTION boa_fx.touch_counter();
 COMMENT ON TRIGGER counters_touch ON boa_fx.counters IS 'Never negative';
 
+-- Takes a boa_fx type: its rendering depends on the search path.
+CREATE FUNCTION boa_fx.cheer(m boa_fx.mood) RETURNS boa_fx.mood
+LANGUAGE sql IMMUTABLE
+AS $fn$ SELECT 'happy'::boa_fx.mood $fn$;
+
 CREATE SEQUENCE boa_fx.ticket_no AS integer START WITH 1000 INCREMENT BY 10 CACHE 5;
 COMMENT ON SEQUENCE boa_fx.ticket_no IS 'A free-standing sequence';
 

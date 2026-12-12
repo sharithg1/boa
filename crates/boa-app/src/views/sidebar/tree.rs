@@ -766,6 +766,7 @@ fn schema_object_groups(schema: &Schema) -> Vec<(ObjectGroup, Vec<ObjectRow>)> {
                     schema: s.clone(),
                     name: r.name.clone(),
                     args: r.args.clone(),
+                    arg_types: r.arg_types.clone(),
                 },
                 kind: ObjectKind::Routine(kind),
                 meta: match &r.result {

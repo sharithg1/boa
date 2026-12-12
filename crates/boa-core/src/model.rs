@@ -133,7 +133,12 @@ pub struct Routine {
     pub kind: RoutineKind,
     /// The arguments that identify the overload, as Postgres renders them
     /// (`pg_get_function_identity_arguments`: `a integer, VARIADIC b text[]`).
+    /// For display: types outside the search path are qualified, so the
+    /// rendering changes with it.
     pub args: String,
+    /// The input argument types' OIDs (`proargtypes`, `23 25`): what tells
+    /// overloads apart whatever the session's search path.
+    pub arg_types: String,
     /// What it returns (`pg_get_function_result`: `integer`, `SETOF
     /// orders`, `TABLE(id bigint)`); none for a procedure.
     pub result: Option<String>,
@@ -268,11 +273,13 @@ pub enum DbObject {
         schema: String,
         name: String,
     },
-    /// A function or procedure; `args` as [`Routine::args`] tells the overload.
+    /// A function or procedure: `arg_types` ([`Routine::arg_types`]) tells
+    /// the overload, `args` ([`Routine::args`]) names it in messages.
     Routine {
         schema: String,
         name: String,
         args: String,
+        arg_types: String,
     },
     Sequence {
         schema: String,
@@ -301,7 +308,9 @@ impl DbObject {
             Self::Table { schema, name }
             | Self::Sequence { schema, name }
             | Self::Type { schema, name } => format!("{schema}.{name}"),
-            Self::Routine { schema, name, args } => format!("{schema}.{name}({args})"),
+            Self::Routine {
+                schema, name, args, ..
+            } => format!("{schema}.{name}({args})"),
             Self::Trigger {
                 schema,
                 table,
@@ -521,7 +530,8 @@ mod tests {
             name(DbObject::Routine {
                 schema: "public".into(),
                 name: "add".into(),
-                args: "a integer".into()
+                args: "a integer".into(),
+                arg_types: "23".into()
             }),
             "public.add(a integer)"
         );

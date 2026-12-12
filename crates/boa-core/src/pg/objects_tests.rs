@@ -356,10 +356,13 @@ async fn live_objects_of_the_fixtures() {
         async move { pg.object_ddl("test", &db, &object).await }
     };
     let s = |x: &str| x.to_owned();
+    let slow = fx.routines.iter().find(|r| r.name == "slow").unwrap();
+    assert_eq!(slow.arg_types, "701");
     let f = ddl(DbObject::Routine {
         schema: s("boa_fx"),
         name: s("slow"),
-        args: s("seconds double precision"),
+        args: slow.args.clone(),
+        arg_types: slow.arg_types.clone(),
     })
     .await
     .unwrap();
@@ -377,6 +380,7 @@ async fn live_objects_of_the_fixtures() {
         schema: s("boa_fx"),
         name: s("bump"),
         args: bump.args.clone(),
+        arg_types: bump.arg_types.clone(),
     })
     .await
     .unwrap();
@@ -389,6 +393,7 @@ async fn live_objects_of_the_fixtures() {
         schema: s("boa_fx"),
         name: s("slow"),
         args: s("integer"),
+        arg_types: s("23"),
     })
     .await
     .unwrap_err();
@@ -455,6 +460,40 @@ async fn live_objects_of_the_fixtures() {
         e.starts_with("CREATE EXTENSION IF NOT EXISTS citext WITH SCHEMA boa_fx VERSION '"),
         "{e}"
     );
+
+    // A console changing the session's search path after the explorer
+    // loaded: the routine's identity arguments now render differently
+    // (`m mood` → `m boa_fx.mood`), but its DDL is still found.
+    let set = |sql: &'static str| {
+        let (pg, db) = (&pg, db.clone());
+        async move { pg.query("test", &db, sql, 1, 0).await.unwrap() }
+    };
+    set("set search_path = boa_fx, public").await;
+    let schemas = pg
+        .introspect("test", &db, &["boa_fx".to_owned()])
+        .await
+        .unwrap();
+    let cheer = schemas[0]
+        .routines
+        .iter()
+        .find(|r| r.name == "cheer")
+        .unwrap()
+        .clone();
+    assert_eq!(cheer.args, "m mood");
+    set("set search_path = pg_catalog").await;
+    let c = ddl(DbObject::Routine {
+        schema: s("boa_fx"),
+        name: s("cheer"),
+        args: cheer.args.clone(),
+        arg_types: cheer.arg_types.clone(),
+    })
+    .await
+    .unwrap();
+    assert!(
+        c.starts_with("CREATE OR REPLACE FUNCTION boa_fx.cheer(m boa_fx.mood)"),
+        "{c}"
+    );
+    set("reset search_path").await;
 
     // Tables still go through table_ddl.
     let table = ddl(DbObject::Table {

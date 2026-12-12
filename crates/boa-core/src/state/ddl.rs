@@ -104,6 +104,7 @@ mod tests {
                 schema: "public".into(),
                 name: "add".into(),
                 args: "a integer".into(),
+                arg_types: "23".into(),
             },
             ..req()
         };

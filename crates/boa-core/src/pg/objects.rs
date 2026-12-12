@@ -41,7 +41,7 @@ const ROUTINES: &str = concat!(
 select n.nspname::text, p.proname::text, p.prokind::text,
        pg_get_function_identity_arguments(p.oid),
        case when p.prokind = 'f' then pg_get_function_result(p.oid) end,
-       l.lanname::text
+       l.lanname::text, p.proargtypes::text
 from pg_proc p
 join pg_namespace n on n.oid = p.pronamespace
 join pg_language l on l.oid = p.prolang
@@ -145,6 +145,7 @@ fn routine_row(r: &Row) -> Option<(String, Routine)> {
             args: text(r, 3).unwrap_or_default(),
             result: text(r, 4),
             language: text(r, 5).unwrap_or_default(),
+            arg_types: text(r, 6).unwrap_or_default(),
         },
     ))
 }
@@ -260,7 +261,9 @@ pub fn trigger_events(definition: &str) -> String {
 
 // ── DDL ──────────────────────────────────────────────────────────────────
 
-/// The overload whose identity arguments are `$3`.
+/// The overload whose input argument types (`proargtypes`, as text) are
+/// `$3`: unlike `pg_get_function_identity_arguments`, not rendered through
+/// the session's search path, which a console may have changed.
 const DDL_ROUTINE: &str = r"
 select pg_get_functiondef(p.oid), p.prokind::text,
        quote_ident(n.nspname) || '.' || quote_ident(p.proname)
@@ -269,7 +272,7 @@ select pg_get_functiondef(p.oid), p.prokind::text,
 from pg_proc p
 join pg_namespace n on n.oid = p.pronamespace
 where n.nspname = $1 and p.proname = $2 and p.prokind in ('f', 'p')
-  and pg_get_function_identity_arguments(p.oid) = $3";
+  and p.proargtypes::text = $3";
 
 const DDL_SEQUENCE: &str = r"
 select quote_ident(n.nspname) || '.' || quote_ident(c.relname), c.relpersistence::text,
@@ -596,9 +599,14 @@ async fn object_ddl_on(c: &Client, object: &DbObject) -> CmdResult<String> {
     let missing = || not_found(object);
     match object {
         DbObject::Table { .. } => Err(missing()),
-        DbObject::Routine { schema, name, args } => {
+        DbObject::Routine {
+            schema,
+            name,
+            arg_types,
+            ..
+        } => {
             let r = c
-                .query_opt(DDL_ROUTINE, &[schema, name, args])
+                .query_opt(DDL_ROUTINE, &[schema, name, arg_types])
                 .await?
                 .ok_or_else(missing)?;
             let def: String = r.get(0);

@@ -790,6 +790,7 @@ fn objects_catalogs() -> Catalogs {
                         name: "add".into(),
                         kind: RoutineKind::Function,
                         args: "a integer, b integer".into(),
+                        arg_types: "23 23".into(),
                         result: Some("integer".into()),
                         language: "sql".into(),
                     },
@@ -797,6 +798,7 @@ fn objects_catalogs() -> Catalogs {
                         name: "add".into(),
                         kind: RoutineKind::Function,
                         args: "a text".into(),
+                        arg_types: "25".into(),
                         result: Some("text".into()),
                         language: "sql".into(),
                     },
@@ -804,6 +806,7 @@ fn objects_catalogs() -> Catalogs {
                         name: "archive".into(),
                         kind: RoutineKind::Procedure,
                         args: String::new(),
+                        arg_types: String::new(),
                         result: None,
                         language: "plpgsql".into(),
                     },
@@ -929,7 +932,8 @@ fn functions_sequences_types_triggers_and_extensions_get_folders() {
         &DbObject::Routine {
             schema: "public".into(),
             name: "add".into(),
-            args: "a text".into()
+            args: "a text".into(),
+            arg_types: "25".into()
         }
     );
     assert_eq!(*kind, ObjectKind::Routine(RoutineKind::Function));

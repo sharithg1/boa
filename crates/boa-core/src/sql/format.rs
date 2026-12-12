@@ -360,7 +360,53 @@ fn lex(sql: &str, dialect: Dialect) -> Vec<Piece<'_>> {
         lx.push(k, text);
     }
     lx.flush_op();
-    merge_prefixed_literals(sql, lx.out)
+    let pieces = merge_prefixed_literals(sql, lx.out);
+    if dialect.is_snowflake() {
+        merge_stage_paths(sql, pieces)
+    } else {
+        pieces
+    }
+}
+
+/// A Snowflake stage (`@stage/path/file.csv`, `@~/x`, `@%t`, `@db.s.st/p/`)
+/// as one word: its `/` are no operators to space. It runs from the `@` to
+/// whitespace, a comma, `;`, a bracket, a string or a comment.
+fn merge_stage_paths<'a>(sql: &'a str, pieces: Vec<Piece<'a>>) -> Vec<Piece<'a>> {
+    let base = sql.as_ptr() as usize;
+    let offset = |p: &Piece| p.text.as_ptr() as usize - base;
+    let part = |q: &Piece| {
+        q.glued
+            && !matches!(
+                q.k,
+                K::Comma
+                    | K::Semi
+                    | K::Open
+                    | K::Close
+                    | K::String
+                    | K::LineComment
+                    | K::BlockComment
+            )
+    };
+    let mut out: Vec<Piece<'a>> = Vec::with_capacity(pieces.len());
+    let mut i = 0;
+    while i < pieces.len() {
+        let p = &pieces[i];
+        // `@name` comes as a parameter, `@~/` and `@%` as operator runs.
+        if !matches!(p.k, K::Param | K::Op | K::Word) || !p.text.starts_with('@') {
+            out.push(p.clone());
+            i += 1;
+            continue;
+        }
+        let mut z = i + 1;
+        while z < pieces.len() && part(&pieces[z]) {
+            z += 1;
+        }
+        let last = &pieces[z - 1];
+        let text = &sql[offset(p)..offset(last) + last.text.len()];
+        out.push(new_piece(K::Word, text, p.glued, p.newlines));
+        i = z;
+    }
+    out
 }
 
 /// `B'1010'`, `X'1F'` and `U&'…'` / `U&"…"` as one piece: a space after the

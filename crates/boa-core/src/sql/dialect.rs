@@ -267,6 +267,11 @@ impl Dialect {
         self.is_snowflake()
     }
 
+    /// `/* a /* b */ c */` is one comment (Postgres nests them).
+    pub(crate) fn nested_comments(self) -> bool {
+        !self.is_snowflake()
+    }
+
     /// `//` starts a line comment.
     pub(crate) fn slash_comments(self) -> bool {
         self.is_snowflake()

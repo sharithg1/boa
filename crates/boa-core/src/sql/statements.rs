@@ -7,7 +7,7 @@
 
 use super::chars::{char_at, char_before, is_ident, is_space, skip_space};
 use super::dialect::Dialect;
-use super::tokenize::dollar_tag;
+use super::tokenize::{block_comment_end, dollar_tag};
 
 /// A byte range of the script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,7 +91,7 @@ pub fn split_statements_in(sql: &str, dialect: Dialect) -> Vec<Statement> {
         if (c == b'-' && next == b'-') || (c == b'/' && next == b'/' && dialect.slash_comments()) {
             i = b[i..].iter().position(|&x| x == b'\n').map_or(n, |p| i + p);
         } else if c == b'/' && next == b'*' {
-            i = sql[i + 2..].find("*/").map_or(n, |e| i + 2 + e + 2);
+            i = block_comment_end(b, i, dialect.nested_comments());
         } else if c == b'\'' || c == b'"' || c == b'`' {
             let mut j = i + 1;
             // Snowflake strings and Postgres E'…' ones (an `E` starting a

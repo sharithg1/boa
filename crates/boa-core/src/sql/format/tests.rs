@@ -259,6 +259,45 @@ fn digit_dollar_tags_and_bare_point_numbers_stay_whole() {
     ] {
         assert_safe(sql);
     }
+    // Digit separators (Postgres 16) through to the exponent.
+    assert_eq!(fmt("select 1_000e-2"), "SELECT 1_000e-2");
+    assert_safe("select 1_000e-2 - 1_0.5_0");
+}
+
+#[test]
+fn nested_block_comments_hide_their_quotes() {
+    // A quote inside the outer comment must not open a string.
+    let sql = "select /* outer /* inner */ don't */ 'select  1'";
+    assert_eq!(fmt(sql), "SELECT /* outer /* inner */ don't */ 'select  1'");
+    assert_safe(sql);
+}
+
+#[test]
+fn snowflake_stage_paths_stay_whole() {
+    let sf = |sql| fmt_in(sql, Dialect::Snowflake);
+    assert_eq!(
+        sf("copy into t from @mystage/path/file.csv"),
+        "COPY INTO t FROM @mystage/path/file.csv"
+    );
+    assert_eq!(sf("list @~/staged/"), "LIST @~/staged/");
+    assert_eq!(
+        sf("select $1 from @db.s.st/a-b/c.csv (file_format => 'f')"),
+        "SELECT $1\nFROM @db.s.st/a-b/c.csv (file_format => 'f')"
+    );
+    let opts = FormatOptions {
+        dialect: Dialect::Snowflake,
+        ..FormatOptions::default()
+    };
+    for sql in [
+        "copy into t from @mystage/path/file.csv",
+        "put file:///tmp/x.csv @%t/in/",
+        "select a / b from @s/p",
+    ] {
+        assert_safe_in(sql, &opts);
+    }
+    // Postgres's @ is an operator (absolute value): no stage there.
+    assert_eq!(fmt("select @ a/b"), "SELECT @ a / b");
+    assert_safe("select @-5/2, @a/b");
 }
 
 #[test]

@@ -440,7 +440,7 @@ impl Tokenizer<'_, '_> {
             }
             // /* block comment */ (unterminated: to the end)
             if c == b'/' && next == b'*' {
-                let j = sql[i + 2..].find("*/").map_or(n, |e| i + 2 + e + 2);
+                let j = block_comment_end(b, i, self.dialect.nested_comments());
                 self.push(TokenKind::Comment, i, j);
                 i = j;
                 continue;
@@ -609,6 +609,29 @@ fn find_byte(b: &[u8], from: usize, needle: u8) -> Option<usize> {
 }
 
 /// `$tag$` at `i` (`/^\$[A-Za-z_]*\$/`): the byte index after it.
+/// End of the `/* block comment */` at `i` (the text's end when it isn't
+/// closed). With `nested` (Postgres), `/* a /* b */ c */` is one comment.
+pub(crate) fn block_comment_end(b: &[u8], i: usize, nested: bool) -> usize {
+    let mut depth = 1;
+    let mut j = i + 2;
+    while j < b.len() {
+        let next = b.get(j + 1).copied();
+        if b[j] == b'*' && next == Some(b'/') {
+            depth -= 1;
+            j += 2;
+            if depth == 0 {
+                return j;
+            }
+        } else if nested && b[j] == b'/' && next == Some(b'*') {
+            depth += 1;
+            j += 2;
+        } else {
+            j += 1;
+        }
+    }
+    b.len()
+}
+
 pub(crate) fn dollar_tag(b: &[u8], i: usize) -> Option<usize> {
     if b.get(i) != Some(&b'$') {
         return None;
@@ -626,7 +649,8 @@ pub(crate) fn dollar_tag(b: &[u8], i: usize) -> Option<usize> {
     (b.get(j) == Some(&b'$')).then_some(j + 1)
 }
 
-/// Length of `/^(0x[0-9a-f]+|\d*\.?\d+(e[+-]?\d+)?)/i` at the start of `b`;
+/// Length of `/^(0x[0-9a-f]+|\d*\.?\d+(e[+-]?\d+)?)/i` at the start of `b`,
+/// `_` between digits included (`1_000`, Postgres 16);
 /// with `whole`, also of `\d+\.` (`1.`, `1.e-2`; not before `..`), which
 /// Postgres reads as one number. Not for digits inside a word (`t1.col`).
 fn number_len(b: &[u8], whole: bool) -> usize {
@@ -639,7 +663,9 @@ fn number_len(b: &[u8], whole: bool) -> usize {
         return j;
     }
     let digits = |mut j: usize| {
-        while at(j).is_ascii_digit() {
+        while at(j).is_ascii_digit()
+            || (at(j) == b'_' && j > 0 && at(j - 1).is_ascii_digit() && at(j + 1).is_ascii_digit())
+        {
             j += 1;
         }
         j
@@ -997,6 +1023,22 @@ mod tests {
         assert_eq!(
             crate::sql::split_statements("select $f1$;$f1$; select 2").len(),
             2
+        );
+        // Postgres nests block comments; Snowflake ends at the first `*/`.
+        assert_eq!(
+            kinds("/* a /* b */ c */ x"),
+            ["comment:/* a /* b */ c */", "plain:x"]
+        );
+        assert_eq!(kinds("/* a /* b */ x"), ["comment:/* a /* b */ x"]);
+        assert_eq!(sf_kinds("/* a /* b */ c")[0], "comment:/* a /* b */");
+        assert_eq!(
+            crate::sql::split_statements("select 1 /* a /* b */ ; */; select 2").len(),
+            2
+        );
+        // `_` between digits (Postgres 16), through to the exponent.
+        assert_eq!(
+            kinds("1_000e-2 1_000.5_0"),
+            ["number:1_000e-2", "number:1_000.5_0"]
         );
         // `1.` and `1.e-2` are whole numbers; a word's digits keep their dot.
         assert_eq!(

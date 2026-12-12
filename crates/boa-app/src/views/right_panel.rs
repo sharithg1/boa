@@ -15,7 +15,7 @@
 //! left edge are applied by the root view.
 
 use boa_core::grid::format::bytes;
-use boa_core::model::{Table, TableKind};
+use boa_core::model::Table;
 use boa_core::state::csv_export::grouped;
 use gpui::prelude::*;
 use gpui::{
@@ -278,7 +278,7 @@ impl RightPanel {
             }
             Structure::Table { schema, table } => (schema, table),
         };
-        let is_view = table.kind == TableKind::View;
+        let is_view = table.kind.is_view();
         let columns = table.columns.iter().enumerate().map(|(i, c)| {
             div()
                 .id(("structure-column", i))

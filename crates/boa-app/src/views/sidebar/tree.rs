@@ -8,12 +8,18 @@
 //! `conn/db`, `conn/db/schema`, `conn/db/schema/#table` (or `#view`),
 //! `…/#table/name`, `…/name/column`, `…/name/#keys` (`#foreign keys`,
 //! `#indexes`, `#checks`) and `…/#keys/item`.
+//!
+//! Boa's own additions follow the same shape: `…/schema/#materialized view`,
+//! `#function`, `#procedure`, `#sequence` and `#type` folders
+//! (`…/#function/name(args)`, `…/#type/mood/label`), a table's
+//! `…/name/#triggers/trigger` and a database's `conn/db/#extensions/name`.
 
 use boa_core::connections::{DbKind, Environment as SavedEnvironment, SslMode};
 use boa_core::grid::conn_tag::{ConnectionColor, Environment, connection_color};
 use boa_core::grid::format::compact_count;
 use boa_core::grid::table_meta::{KeyKind, MetaFolderKind, column_keys, meta_folders_in};
-use boa_core::model::TableKind;
+use boa_core::model::{DbObject, RoutineKind, Schema, TableKind, TypeKind};
+use boa_core::pg::trigger_events;
 use boa_core::redis::{RedisKey, folder_ends};
 use boa_core::sql::Dialect;
 use boa_core::state::prefs::{Prefs, Scope};
@@ -211,6 +217,56 @@ pub enum Meta {
     Detail(String),
 }
 
+/// A folder of [`NodeKind::Object`]s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ObjectGroup {
+    Functions,
+    Procedures,
+    Sequences,
+    Types,
+    /// Under a table.
+    Triggers,
+    /// Under a database.
+    Extensions,
+}
+
+impl ObjectGroup {
+    /// The folder's label: "functions", "procedures", …
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Functions => "functions",
+            Self::Procedures => "procedures",
+            Self::Sequences => "sequences",
+            Self::Types => "types",
+            Self::Triggers => "triggers",
+            Self::Extensions => "extensions",
+        }
+    }
+
+    /// Its node id under the parent: `#function` like `#table`; the table and
+    /// database folders like the table's `#keys`.
+    fn id_part(self) -> &'static str {
+        match self {
+            Self::Functions => "#function",
+            Self::Procedures => "#procedure",
+            Self::Sequences => "#sequence",
+            Self::Types => "#type",
+            Self::Triggers => "#triggers",
+            Self::Extensions => "#extensions",
+        }
+    }
+}
+
+/// What an [`NodeKind::Object`] is (its icon).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectKind {
+    Routine(RoutineKind),
+    Sequence,
+    Type(TypeKind),
+    Trigger { disabled: bool },
+    Extension,
+}
+
 /// What a row is (and so what clicking, ↵ and its context menu do).
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeKind {
@@ -228,9 +284,23 @@ pub enum NodeKind {
         key: DbKey,
         schema: String,
     },
-    /// The tables / views folder.
+    /// The tables / views / materialized views folder.
     Group {
         kind: TableKind,
+    },
+    /// The functions / procedures / sequences / types folder of a schema, a
+    /// table's triggers, a database's extensions.
+    ObjectGroup(ObjectGroup),
+    /// A function, procedure, sequence, type, trigger or extension: opening
+    /// it shows its DDL.
+    Object {
+        key: DbKey,
+        object: DbObject,
+        kind: ObjectKind,
+    },
+    /// A label of an enum type.
+    EnumLabel {
+        label: String,
     },
     Table {
         key: DbKey,
@@ -314,11 +384,14 @@ impl Node {
     }
 
     /// Double-click / ↵ opens it (tables: a pinned tab; Redis keys: a console
-    /// showing the value) instead of toggling.
+    /// showing the value; other objects: their DDL) instead of toggling.
     pub fn opens(&self) -> bool {
         matches!(
             self.kind,
-            NodeKind::Table { .. } | NodeKind::RedisKey { .. } | NodeKind::MoreKeys { .. }
+            NodeKind::Table { .. }
+                | NodeKind::RedisKey { .. }
+                | NodeKind::MoreKeys { .. }
+                | NodeKind::Object { .. }
         )
     }
 }
@@ -471,19 +544,23 @@ pub fn build(input: &TreeInput<'_>) -> Vec<Node> {
                     continue;
                 }
                 let sid = format!("{did}/{}", schema.name);
-                let groups: Vec<(TableKind, Vec<&boa_core::model::Table>)> =
-                    [TableKind::Table, TableKind::View]
-                        .into_iter()
-                        .map(|kind| {
-                            (
-                                kind,
-                                schema.tables.iter().filter(|t| t.kind == kind).collect(),
-                            )
-                        })
-                        .filter(|(kind, items): &(TableKind, Vec<_>)| {
-                            !items.is_empty() && (*kind == TableKind::Table || prefs.sidebar_views)
-                        })
-                        .collect();
+                let groups: Vec<(TableKind, Vec<&boa_core::model::Table>)> = [
+                    TableKind::Table,
+                    TableKind::View,
+                    TableKind::MaterializedView,
+                ]
+                .into_iter()
+                .map(|kind| {
+                    (
+                        kind,
+                        schema.tables.iter().filter(|t| t.kind == kind).collect(),
+                    )
+                })
+                .filter(|(kind, items): &(TableKind, Vec<_>)| {
+                    !items.is_empty() && (*kind == TableKind::Table || prefs.sidebar_views)
+                })
+                .collect();
+                let object_groups = schema_object_groups(schema);
                 let mut node = Node::new(
                     sid.clone(),
                     Some(&did),
@@ -494,8 +571,9 @@ pub fn build(input: &TreeInput<'_>) -> Vec<Node> {
                     },
                     &schema.name,
                 );
-                node.meta = Meta::Text(schema.tables.len().to_string());
-                node.expandable = !groups.is_empty();
+                let objects: usize = object_groups.iter().map(|(_, items)| items.len()).sum();
+                node.meta = Meta::Text((schema.tables.len() + objects).to_string());
+                node.expandable = !groups.is_empty() || !object_groups.is_empty();
                 out.push(node);
                 if !expanded(&sid) {
                     continue;
@@ -510,6 +588,7 @@ pub fn build(input: &TreeInput<'_>) -> Vec<Node> {
                         match kind {
                             TableKind::Table => "tables",
                             TableKind::View => "views",
+                            TableKind::MaterializedView => "materialized views",
                         },
                     );
                     node.meta = Meta::Text(items.len().to_string());
@@ -602,12 +681,239 @@ pub fn build(input: &TreeInput<'_>) -> Vec<Node> {
                                 out.push(node);
                             }
                         }
+                        let triggers: Vec<ObjectRow> = t
+                            .triggers
+                            .iter()
+                            .map(|tr| ObjectRow {
+                                label: tr.name.clone(),
+                                object: DbObject::Trigger {
+                                    schema: schema.name.clone(),
+                                    table: t.name.clone(),
+                                    name: tr.name.clone(),
+                                },
+                                kind: ObjectKind::Trigger {
+                                    disabled: tr.disabled,
+                                },
+                                meta: Meta::Detail(trigger_events(&tr.definition)),
+                                children: Vec::new(),
+                            })
+                            .collect();
+                        object_group(
+                            &mut out,
+                            &key,
+                            &tid,
+                            5,
+                            ObjectGroup::Triggers,
+                            triggers,
+                            &expanded,
+                        );
                     }
                 }
+                for (group, items) in object_groups {
+                    object_group(&mut out, &key, &sid, 3, group, items, &expanded);
+                }
             }
+            let extensions: Vec<ObjectRow> = catalog
+                .extensions
+                .iter()
+                .map(|e| ObjectRow {
+                    label: e.name.clone(),
+                    object: DbObject::Extension {
+                        name: e.name.clone(),
+                    },
+                    kind: ObjectKind::Extension,
+                    meta: Meta::Text(e.version.clone()),
+                    children: Vec::new(),
+                })
+                .collect();
+            object_group(
+                &mut out,
+                &key,
+                &did,
+                2,
+                ObjectGroup::Extensions,
+                extensions,
+                &expanded,
+            );
         }
     }
     out
+}
+
+/// A row of an [`ObjectGroup`]: an object and what shows under it.
+#[derive(Debug, Clone)]
+struct ObjectRow {
+    label: String,
+    object: DbObject,
+    kind: ObjectKind,
+    meta: Meta,
+    /// Enum labels, composite type attributes.
+    children: Vec<(NodeKind, String, Meta)>,
+}
+
+/// A schema's functions, procedures, sequences and types folders, empty
+/// ones left out.
+fn schema_object_groups(schema: &Schema) -> Vec<(ObjectGroup, Vec<ObjectRow>)> {
+    let s = &schema.name;
+    let routines = |kind: RoutineKind| -> Vec<ObjectRow> {
+        schema
+            .routines
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| ObjectRow {
+                label: r.signature(),
+                object: DbObject::Routine {
+                    schema: s.clone(),
+                    name: r.name.clone(),
+                    args: r.args.clone(),
+                    arg_types: r.arg_types.clone(),
+                },
+                kind: ObjectKind::Routine(kind),
+                meta: match &r.result {
+                    Some(result) => Meta::Detail(format!("→ {result}")),
+                    None => Meta::None,
+                },
+                children: Vec::new(),
+            })
+            .collect()
+    };
+    let sequences = schema
+        .sequences
+        .iter()
+        .map(|q| ObjectRow {
+            label: q.name.clone(),
+            object: DbObject::Sequence {
+                schema: s.clone(),
+                name: q.name.clone(),
+            },
+            kind: ObjectKind::Sequence,
+            meta: Meta::Detail(match &q.owned_by {
+                Some(owner) => format!("{} · {owner}", q.ty),
+                None => q.ty.clone(),
+            }),
+            children: Vec::new(),
+        })
+        .collect();
+    let types = schema
+        .types
+        .iter()
+        .map(|t| ObjectRow {
+            label: t.name.clone(),
+            object: DbObject::Type {
+                schema: s.clone(),
+                name: t.name.clone(),
+            },
+            kind: ObjectKind::Type(t.kind),
+            meta: Meta::Detail(match (t.kind, &t.base_type) {
+                (TypeKind::Domain, Some(base)) => format!("domain {base}"),
+                (kind, _) => kind.as_str().to_owned(),
+            }),
+            children: match t.kind {
+                TypeKind::Enum => t
+                    .labels
+                    .iter()
+                    .map(|l| {
+                        (
+                            NodeKind::EnumLabel { label: l.clone() },
+                            l.clone(),
+                            Meta::None,
+                        )
+                    })
+                    .collect(),
+                TypeKind::Composite => t
+                    .attributes
+                    .iter()
+                    .map(|a| {
+                        (
+                            NodeKind::Column {
+                                name: a.name.clone(),
+                                key: None,
+                            },
+                            a.name.clone(),
+                            Meta::Column {
+                                ty: a.ty.clone(),
+                                not_null: false,
+                            },
+                        )
+                    })
+                    .collect(),
+                TypeKind::Domain => Vec::new(),
+            },
+        })
+        .collect();
+    [
+        (ObjectGroup::Functions, routines(RoutineKind::Function)),
+        (ObjectGroup::Procedures, routines(RoutineKind::Procedure)),
+        (ObjectGroup::Sequences, sequences),
+        (ObjectGroup::Types, types),
+    ]
+    .into_iter()
+    .filter(|(_, items)| !items.is_empty())
+    .collect()
+}
+
+/// An [`ObjectGroup`] folder under `parent` (at `depth`) with its count and,
+/// expanded, its objects (and theirs: enum labels, attributes). Nothing when
+/// `items` is empty.
+fn object_group(
+    out: &mut Vec<Node>,
+    key: &DbKey,
+    parent: &str,
+    depth: usize,
+    group: ObjectGroup,
+    items: Vec<ObjectRow>,
+    expanded: &dyn Fn(&str) -> bool,
+) {
+    if items.is_empty() {
+        return;
+    }
+    let gid = format!("{parent}/{}", group.id_part());
+    let mut node = Node::new(
+        gid.clone(),
+        Some(parent),
+        depth,
+        NodeKind::ObjectGroup(group),
+        group.label(),
+    );
+    node.meta = Meta::Text(items.len().to_string());
+    node.expandable = true;
+    out.push(node);
+    if !expanded(&gid) {
+        return;
+    }
+    for item in items {
+        let oid = format!("{gid}/{}", item.label);
+        let mut node = Node::new(
+            oid.clone(),
+            Some(&gid),
+            depth + 1,
+            NodeKind::Object {
+                key: key.clone(),
+                object: item.object,
+                kind: item.kind,
+            },
+            &item.label,
+        );
+        node.mono = true;
+        node.meta = item.meta;
+        node.expandable = !item.children.is_empty();
+        out.push(node);
+        if item.children.is_empty() || !expanded(&oid) {
+            continue;
+        }
+        for (kind, label, meta) in item.children {
+            let mut node = Node::new(
+                format!("{oid}/{label}"),
+                Some(&oid),
+                depth + 2,
+                kind,
+                &label,
+            );
+            node.mono = true;
+            node.meta = meta;
+            out.push(node);
+        }
+    }
 }
 
 /// What [`redis_database`] draws.

@@ -223,10 +223,15 @@ pub fn ddl_from_metadata(schema: &str, t: &Table) -> String {
 pub fn ddl_from_metadata_in(schema: &str, t: &Table, dialect: Dialect) -> String {
     let quote_ident = |n: &str| dialect.quote_ident(n);
     let q = dialect.qualified(schema, &t.name);
-    if t.kind == TableKind::View {
+    if t.kind.is_view() {
+        let what = if t.kind == TableKind::MaterializedView {
+            "MATERIALIZED VIEW"
+        } else {
+            "VIEW"
+        };
         let names: Vec<String> = t.columns.iter().map(|c| quote_ident(&c.name)).collect();
         return format!(
-            "CREATE VIEW {q} AS\n SELECT {}\n   FROM …;\n",
+            "CREATE {what} {q} AS\n SELECT {}\n   FROM …;\n",
             names.join(",\n    ")
         );
     }
@@ -373,6 +378,7 @@ mod tests {
                     definition: "CREATE UNIQUE INDEX invoices_lower_idx ON public.invoices USING btree (org_id, lower(note))".into(),
                 },
             ],
+            ..Table::default()
         }
     }
 
@@ -475,6 +481,7 @@ CREATE UNIQUE INDEX invoices_lower_idx ON public.invoices USING btree (org_id, l
             ],
             indexes: vec![],
             constraints: vec![],
+            ..Table::default()
         };
         assert_eq!(
             ddl_from_metadata("my schema", &t),

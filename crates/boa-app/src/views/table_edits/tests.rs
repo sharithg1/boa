@@ -203,6 +203,7 @@ fn set_catalog(vcx: &mut VisualTestContext, key: &DbKey, table: Option<Table>) {
                     schemas: Arc::new(vec![Schema {
                         name: "public".into(),
                         tables: table.into_iter().collect(),
+                        ..Schema::default()
                     }]),
                     names_loaded: true,
                     loaded: true,
@@ -347,6 +348,7 @@ fn snowflake_table_tabs_are_read_only_and_quote_upper_case(cx: &mut TestAppConte
                     schemas: Arc::new(vec![Schema {
                         name: "PUBLIC".into(),
                         tables: vec![t],
+                        ..Schema::default()
                     }]),
                     names_loaded: true,
                     loaded: true,

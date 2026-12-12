@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use boa_core::explain::ExplainMode;
 use boa_core::sql::Dialect;
 use boa_core::state::csv_export::table_owner;
 use gpui::prelude::*;
@@ -28,6 +29,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_component::spinner::Spinner;
 use gpui_component::{Disableable as _, Icon, Sizable as _};
+use kit::toasts::NewToast;
 
 use super::chrome::{BoaIcon, IconName, icon, kbd, tooltip, vsep};
 use super::csv_export::{self, MenuSource};
@@ -37,7 +39,7 @@ use super::selectable::{focus_on_press, selectable};
 use super::table_edits;
 use super::table_filter_bar::TableFilterBar;
 use super::{ActiveDb, connection_tag};
-use crate::actions::ToggleQueryHistory;
+use crate::actions::{ExplainAnalyze, ExplainPlan, ToggleQueryHistory};
 use crate::app_state::AppState;
 use crate::editor::{CaretPos, RunStatement, SqlEditor, SqlEditorEvent};
 use crate::grid::{GridContent, GridEvent, ResultGrid, TableContext};
@@ -152,6 +154,45 @@ impl Workspace {
         self.consoles
             .get(&console.entity_id())
             .map(|p| p.editor.clone())
+    }
+
+    /// ⌘⇧E / ⌘⌥⇧E (the root view's handlers), the console toolbar's
+    /// Explain menu and the ⌘K palette: EXPLAIN the active console's armed
+    /// statement, selection or statement under the caret. Says why in a
+    /// toast when there is nothing to explain (no console, not Postgres, a
+    /// blank line). Returns whether it started.
+    pub fn explain(&mut self, mode: ExplainMode, cx: &mut Context<Self>) -> bool {
+        let Some(state) = AppState::try_global(cx).cloned() else {
+            return false;
+        };
+        let say = |title: &str, cx: &mut Context<Self>| {
+            let toast = NewToast::info(title.to_owned()).key("explain");
+            state.toasts.update(cx, |t, cx| {
+                t.push(toast, cx);
+            });
+        };
+        let console = self.active_tab(cx).and_then(|t| t.console().cloned());
+        let Some((console, editor)) = console.and_then(|c| self.editor_of(&c).map(|e| (c, e)))
+        else {
+            say("Open a console to explain a statement", cx);
+            return false;
+        };
+        let key = console.read(cx).key.clone();
+        let postgres = state
+            .connections
+            .read(cx)
+            .get(&key.connection_id)
+            .is_some_and(|s| explains(s.config.kind));
+        if !postgres {
+            say("Query plans are only available for PostgreSQL", cx);
+            return false;
+        }
+        let Some(sql) = editor.update(cx, |e, cx| e.take_explain_target(cx)) else {
+            say("Put the caret in a statement to explain it", cx);
+            return false;
+        };
+        console.update(cx, |c, cx| c.explain(sql, mode, cx));
+        true
     }
 
     /// The editor of console `console`, if it has been shown.
@@ -323,20 +364,39 @@ impl Workspace {
                     SqlEditorEvent::Caret(caret) => cx.emit(WorkspaceEvent::Caret(*caret)),
                 },
             ),
-            cx.subscribe(console, |_, console, event: &ConsoleEvent, cx| {
-                let ConsoleEvent::ConfirmRun {
-                    sql,
-                    risks,
-                    production,
-                } = event;
-                super::guard_dialogs::confirm_run(
-                    console,
-                    sql.clone(),
-                    risks.clone(),
-                    *production,
-                    cx,
-                );
-            }),
+            cx.subscribe(
+                console,
+                |_, console, event: &ConsoleEvent, cx| match event {
+                    ConsoleEvent::ConfirmRun {
+                        sql,
+                        risks,
+                        production,
+                    } => {
+                        super::guard_dialogs::confirm_run(
+                            console,
+                            sql.clone(),
+                            risks.clone(),
+                            *production,
+                            cx,
+                        );
+                    }
+                    ConsoleEvent::ConfirmExplain {
+                        sql,
+                        mode,
+                        risks,
+                        production,
+                    } => {
+                        super::guard_dialogs::confirm_explain(
+                            console,
+                            sql.clone(),
+                            *mode,
+                            risks.clone(),
+                            *production,
+                            cx,
+                        );
+                    }
+                },
+            ),
             cx.observe(console, |this, _, cx| this.tick_while_running(cx)),
         ];
         self.consoles.insert(
@@ -610,6 +670,8 @@ impl Workspace {
             .or_else(|| schema_names.first().cloned())
             .unwrap_or_else(|| "public".to_owned());
         let run_editor = editor.clone();
+        let explain_focus = editor.read(cx).focus_handle(cx);
+        let can_explain = can_run && !redis && !snowflake;
         let cancel_console = console.clone();
         let picker_console = console.clone();
         let picker_editor = editor.clone();
@@ -707,6 +769,30 @@ impl Workspace {
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleQueryHistory), cx)),
             )
+            // Query plans (Postgres only): the menu dispatches the actions
+            // from the editor, so they take its caret / selection.
+            .when(!redis && !snowflake, |d| {
+                d.child(
+                    tool_menu_trigger("console-explain", "Explain", false, can_explain, cx)
+                        .tooltip("Query plan of the statement under the caret")
+                        .dropdown_menu(move |menu, _, _| {
+                            menu.min_w(px(220.))
+                                .action_context(explain_focus.clone())
+                                .item(
+                                    PopupMenuItem::new("Explain Plan")
+                                        .icon(IconName::ListTree)
+                                        .action(Box::new(ExplainPlan)),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Explain Analyze")
+                                        .icon(IconName::Play)
+                                        .action(Box::new(ExplainAnalyze)),
+                                )
+                                .separator()
+                                .label("Analyze runs the statement, then rolls it back")
+                        }),
+                )
+            })
             .child(vsep(cx).mx(px(6.)))
             // TxControls.tsx: the transaction mode and state (not for Redis,
             // which has no sessions to hold one, nor Snowflake, whose
@@ -991,6 +1077,11 @@ fn picker_databases(active: &ActiveDb, cx: &App) -> Vec<DbKey> {
 }
 
 /// The table toolbar's Export menu is disabled (Workspace.tsx
+/// Explain is offered for this kind of connection (Postgres only).
+pub fn explains(kind: boa_core::connections::DbKind) -> bool {
+    kind == boa_core::connections::DbKind::Postgres
+}
+
 /// `!connected || !!clauseError`): not for a failed load.
 pub fn export_disabled(connected: bool, clause_error: bool) -> bool {
     !connected || clause_error

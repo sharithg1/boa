@@ -34,6 +34,13 @@ is `pg::ops` (below), which fixes a race the Tauri app also has.
   `history`, `ssh`, `config`, `error`.
 - `sql`: tokenizer, statement splitting, completion (over `&[Schema]`),
   write guards. Pure functions, no I/O.
+- `explain`: EXPLAIN plans (Postgres): the statement to send
+  (`explain_sql`, one statement, refusing what EXPLAIN can't take), the
+  JSON plan parsed into a flat tree (`Plan::parse`: titles as psql names
+  the nodes, own time / cost, share of the whole, row misestimates) and a
+  psql-style text rendering (`Plan::to_text`). Pure; tests on plans
+  captured from `boa_dev` (`explain/fixtures/`). `Pg::explain_with` runs
+  it (below).
 - `grid`: values / JSON, formatting, CSV, copy-as, staged edits
   (`grid_edits`: statements; `edits::EditsState`: per-tab state), table
   queries and metadata, connection tags. Pure logic; `GridError` is its error.
@@ -102,7 +109,7 @@ run during an export lost its cursor: `cursor "__boa" does not exist`).
 Operations on different databases or connections still run in parallel. A
 session that dropped while an operation waited is replaced, not reused.
 
-**Cancelling.** `run_query` and `export_csv` return tasks that carry a
+**Cancelling.** `run_query`, `explain` and `export_csv` return tasks that carry a
 `pg::CancelHandle` (`BackendTask::cancel_handle()`). `Backend::cancel(&handle)`
 cancels that one operation: still waiting for its session, it fails at once
 with SQLSTATE 57014 without running (`pg::cancelled_error()`); running, the
@@ -125,6 +132,7 @@ whoever started it; operations waiting behind it then run.
 | `table_ddl` | `id, database, schema, table` | `String` |
 | `redis_keys` | `id, database` (`db0`…), `limit` | `RedisKeys { keys, total, truncated }` (the first `limit`; the explorer starts with `redis::KEY_LIMIT`) |
 | `run_query` | `id, database, sql, limit, offset` (limit clamped to 1..=100 000) | `QueryResult`; the task carries a `CancelHandle` |
+| `explain` | `id, database, sql, mode: ExplainMode` (`Plan` / `Analyze`; one statement) | `explain::Explained` (the parsed plan, the raw JSON, the tx state); carries a `CancelHandle`. Postgres only (`unsupported` otherwise). Takes its turn on the session (`pg::ops`). Plain EXPLAIN runs as it is (Manual mode opens no transaction for it); EXPLAIN ANALYZE is always undone: `BEGIN … ROLLBACK` outside a transaction, a savepoint rolled back to inside the user's (which stays open and usable, even if the statement failed); in a failed transaction it fails with 25P02. Read-only sessions refuse a write with 25006 as when run. |
 | `cancel` | `handle: &CancelHandle` | `()`. Cancels that one statement or export, waiting or running |
 | `cancel_query` | `id, database` | `()`. Cancels whatever runs on the session (also an export) |
 | `apply_edits` | `id, database, statements: Vec<EditStatement>` | `ApplyOutcome` (a failing statement is in `failed`, not an error) |
@@ -159,7 +167,7 @@ Both are `async_channel::Receiver`s, so they can be awaited from any executor.
     `connection_lost` or `unreachable`; the connection may be down.
 
   Sent by `list_schemas`, `introspect`, `table_ddl`, `run_query`,
-  `set_tx_mode`, `apply_edits` and `export_csv`. This was the UI's
+  `explain`, `set_tx_mode`, `apply_edits` and `export_csv`. This was the UI's
   `trackLinks` (`ui/src/state/links.ts`); the reconnect loop (backoff, ping,
   one toast per connection) is still the UI's to build on top of it.
 

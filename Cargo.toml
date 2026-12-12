@@ -11,7 +11,7 @@ publish = false
 
 [workspace.dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["unbounded_depth"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 # GPUI comes from the `gpui-pre-*` crates.io snapshots of Zed's crates (this one

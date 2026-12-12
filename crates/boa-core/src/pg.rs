@@ -26,6 +26,8 @@ use tokio_postgres::{CancelToken, Client, SimpleQueryMessage};
 mod catalog;
 #[cfg(test)]
 mod concurrency_tests;
+#[cfg(test)]
+mod explain_tests;
 mod export;
 mod objects;
 mod ops;
@@ -884,6 +886,103 @@ impl Pg {
                 Err(e)
             }
         }
+    }
+
+    /// EXPLAIN of one statement (`explain::explain_sql`), parsed. Takes its
+    /// turn on the session like `query_with` and is cancelled the same way.
+    ///
+    /// Plain EXPLAIN only plans, so it runs as it is, also in Manual mode
+    /// (it opens no transaction). EXPLAIN ANALYZE runs the statement, so it
+    /// is always undone: outside a transaction in `BEGIN … ROLLBACK`, inside
+    /// the user's open one in a savepoint rolled back to (the transaction
+    /// stays open, and usable even if the statement failed). In a failed
+    /// transaction it fails like any statement (25P02). Read-only sessions
+    /// stay read-only: a write fails with 25006, as when run.
+    pub async fn explain_with(
+        &self,
+        id: &str,
+        database: &str,
+        statement: &str,
+        mode: crate::explain::ExplainMode,
+        cancel: &CancelHandle,
+    ) -> CmdResult<crate::explain::Explained> {
+        use crate::explain::{ExplainMode, Explained, Plan, explain_sql};
+        let sql = explain_sql(statement, mode).map_err(CmdError::msg)?;
+        let claim = self.claim(id, database, cancel).await?;
+        let s = claim.s.clone();
+        if s.lost_tx.swap(false, Ordering::Relaxed) {
+            return Err(tx_lost());
+        }
+        let started = Instant::now();
+        let before = s.tx.get();
+        let had_tx = before != TxState::Idle;
+        let rolled_back = mode == ExplainMode::Analyze && before != TxState::Failed;
+        let run = async {
+            match (mode, before) {
+                (ExplainMode::Analyze, TxState::Idle) => {
+                    s.client.batch_execute("begin").await?;
+                    let r = run_simple(&s, &sql, 1).await;
+                    let undo = s.client.batch_execute("rollback").await;
+                    let r = r?;
+                    undo?;
+                    Ok(r)
+                }
+                (ExplainMode::Analyze, TxState::Active) => {
+                    s.client.batch_execute("savepoint __boa_explain").await?;
+                    let r = run_simple(&s, &sql, 1).await;
+                    let undo = s
+                        .client
+                        .batch_execute(
+                            "rollback to savepoint __boa_explain; release savepoint __boa_explain",
+                        )
+                        .await;
+                    let r = r?;
+                    undo?;
+                    Ok(r)
+                }
+                _ => run_simple(&s, &sql, 1).await,
+            }
+        }
+        .await;
+        if let Err(e) = &run
+            && s.client.is_closed()
+        {
+            return Err(lost(&s, e.clone(), had_tx));
+        }
+        let probe = tx::probe(&s.client).await;
+        s.tx.set(probe.state);
+        if s.read_only && probe.writable {
+            return Err(restore_read_only(&s).await);
+        }
+        let result = match run {
+            Ok(r) => r,
+            Err(mut e) => {
+                if s.read_only && e.code.as_deref() == Some("25006") {
+                    e.hint = Some("The connection is read-only (data source settings).".into());
+                }
+                e.tx = Some(s.tx.get());
+                return Err(e);
+            }
+        };
+        let fail = |message: String| CmdError {
+            tx: Some(s.tx.get()),
+            ..CmdError::msg(message)
+        };
+        let json = result
+            .rows
+            .first()
+            .and_then(|row| row.first().cloned().flatten())
+            .ok_or_else(|| fail("The server returned no plan".into()))?;
+        let plan = Plan::parse(&json).map_err(|e| fail(format!("Could not read the plan: {e}")))?;
+        Ok(Explained {
+            mode,
+            sql: statement.trim().to_owned(),
+            json,
+            plan,
+            ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            tx: s.tx.get(),
+            rolled_back,
+        })
     }
 
     /// Applies grid edits as one unit (see `edits::apply`).

@@ -198,6 +198,7 @@ impl Render for StatusBar {
             .whitespace_nowrap()
             .text_color(p.quiet)
             .child(toggle)
+            .children(crate::dev_build::label().map(crate::dev_build::badge))
             .child(nav)
             .child(div().flex_1())
             .children(super::csv_export::export_status(cx))

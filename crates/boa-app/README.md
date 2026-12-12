@@ -128,6 +128,10 @@ when bumping it (it refuses to hook a delegate that already answers).
   `BOA_EDITOR_TYPE`, `BOA_DEV_PANELS` / `BOA_DEV_SETTINGS` / `BOA_DEV_TOAST` /
   `BOA_DEV_ABOUT` in views/dev.rs, `BOA_DEV_WHATS_NEW=<version>|open|1` in
   models/whats_new.rs). Off by default: release builds read none of them.
+- Debug builds mark themselves (`dev_build.rs`): a `DEV BUILD · <branch>` badge in
+  the status bar and a fuchsia strip along the window's top edge.
+  `BOA_DEV_LABEL` overrides it in any build (no feature needed): empty hides it,
+  other text replaces the label (e.g. to mark a local `--release` run).
 - `screenshot` (implies `dev-hooks`): `BOA_SCREENSHOT=/abs/out.png` renders the main
   window to a PNG and quits.
 - `BOA_DEV_INPUT=/abs/commands.txt` (`dev-hooks`, `views/dev_input.rs` over

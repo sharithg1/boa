@@ -831,6 +831,9 @@ impl Render for RootView {
             )
             .child(self.toasts.clone())
             .children(follow)
+            .when(crate::dev_build::label().is_some(), |d| {
+                d.child(crate::dev_build::strip())
+            })
     }
 }
 

@@ -8,6 +8,7 @@
 //! - [`views`]: one module per React component of the Tauri app.
 //! - [`editor`] / [`grid`]: the Phase 0 SQL editor and result grid.
 //! - [`theme`] / [`assets`]: colours, type scale, fonts, icons.
+//! - [`dev_build`]: the label and strip that mark development builds.
 //! - [`platform`]: macOS wake / network-change notifications and the
 //!   Dock / logout quit guard (the one module allowed `unsafe`).
 //! - [`updater`]: in-app updates (fetch, verify, install, relaunch).
@@ -16,6 +17,7 @@ pub mod actions;
 pub mod app;
 pub mod app_state;
 pub mod assets;
+pub mod dev_build;
 pub mod editor;
 pub mod grid;
 pub mod keymap;

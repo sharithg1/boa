@@ -139,4 +139,5 @@ Each is read where its name appears in `crates/` (`git grep '"BOA_'`).
 | `BOA_DEV_INPUT=<file>` | (`dev-hooks`) drive the window from a command file (`crates/boa-app/src/views/dev_input.rs`) |
 | `BOA_DEV_BACKGROUND=1` | (`dev-hooks`) stay off the user's screen; use on every run |
 | `BOA_DEV_*` | other scripted states: settings, palette, history, tx, exports, … (`crates/boa-app/src/views/dev.rs`) |
+| `BOA_DEV_LABEL=<text>` | the label marking a development build (default in debug builds: `DEV BUILD · <branch>`); empty hides it and the top strip, for screenshots meant to look like a release |
 | `BOA_UPDATE_ENDPOINT=<url>` | the `latest.json` feed for update checks |

@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use super::chars::{char_at, char_before, floor_boundary, is_ident, is_ident_start, is_space};
 use super::dialect::{Dialect, SNOWFLAKE_TYPES};
 use super::tokenize::{TYPES, dollar_tag, is_keyword};
-use crate::model::{ConstraintKind, Schema, Table, TableKind};
+use crate::model::{ConstraintKind, RoutineKind, Schema, Table};
 
 /// What a completion item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -748,7 +748,7 @@ impl Items {
     }
 
     fn table(&mut self, schema: &str, t: &Table, priority: f64, qualify: bool) {
-        let kind = if t.kind == TableKind::View {
+        let kind = if t.kind.is_view() {
             CompletionKind::View
         } else {
             CompletionKind::Table
@@ -1020,6 +1020,31 @@ pub fn complete(
                     },
                     3.0,
                 );
+            }
+            // The database's own functions on the search path (overloads once).
+            let mut seen = std::collections::HashSet::new();
+            for s in schemas {
+                if !cat.search_path.contains(&s.name) && Some(s.name.as_str()) != cat.default_schema
+                {
+                    continue;
+                }
+                for r in &s.routines {
+                    if r.kind != RoutineKind::Function || !seen.insert(r.name.as_str()) {
+                        continue;
+                    }
+                    let name = items.dialect.quote_ident(&r.name);
+                    items.add(
+                        Completion {
+                            label: r.name.clone(),
+                            kind: CompletionKind::Function,
+                            caret: Some(name.len() + 1),
+                            insert: format!("{name}()"),
+                            detail: r.result.clone(),
+                            pk: false,
+                        },
+                        3.0,
+                    );
+                }
             }
             EXPR.iter().for_each(|k| items.keyword(k, upper, 2.0));
             if !prefix.is_empty() {
@@ -1297,7 +1322,7 @@ fn finish(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Column, Constraint, ForeignRef};
+    use crate::model::{Column, Constraint, ForeignRef, TableKind};
 
     fn col(name: &str, ty: &str, pk: bool) -> Column {
         Column {
@@ -1328,6 +1353,7 @@ mod tests {
         Schema {
             name: name.into(),
             tables,
+            ..Schema::default()
         }
     }
 
@@ -1725,5 +1751,37 @@ mod tests {
             .find(|i| i.kind == CompletionKind::Function)
             .unwrap();
         assert_eq!((f.insert.as_str(), f.caret), ("coalesce()", Some(9)));
+    }
+
+    #[test]
+    fn the_databases_own_functions_complete_once_per_name() {
+        use crate::model::Routine;
+        let f = |name: &str, kind: RoutineKind, args: &str| Routine {
+            name: name.into(),
+            kind,
+            args: args.into(),
+            arg_types: String::new(),
+            result: Some("integer".into()),
+            language: "sql".into(),
+        };
+        let mut public = schema("public", vec![table("users", vec![c("id")])]);
+        public.routines = vec![
+            f("add_tax", RoutineKind::Function, "x integer"),
+            f("add_tax", RoutineKind::Function, "x numeric"),
+            f("add_user", RoutineKind::Procedure, "name text"),
+        ];
+        let mut audit = schema("audit", Vec::new());
+        audit.routines = vec![f("add_entry", RoutineKind::Function, "")];
+        let cat = vec![public, audit];
+        let items = at_in("select add_| from users", true, &cat, None)
+            .unwrap()
+            .items;
+        let found: Vec<(&str, &str, Option<&str>)> = items
+            .iter()
+            .filter(|i| i.kind == CompletionKind::Function && i.label.starts_with("add_"))
+            .map(|i| (i.label.as_str(), i.insert.as_str(), i.detail.as_deref()))
+            .collect();
+        // Procedures are CALLed, not used in expressions; audit isn't on the path.
+        assert_eq!(found, [("add_tax", "add_tax()", Some("integer"))]);
     }
 }

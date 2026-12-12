@@ -15,7 +15,7 @@
 //! column still finds the row.
 
 use super::types::GridError;
-use crate::model::{ResultColumn, Table, TableKind, Value};
+use crate::model::{ResultColumn, Table, Value};
 use crate::sql::{qualified, quote_ident};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -211,7 +211,7 @@ pub fn editability(table: Option<&Table>, columns: &[ResultColumn]) -> Editabili
     let Some(table) = table else {
         return read_only("Read-only: table not introspected");
     };
-    if table.kind == TableKind::View {
+    if table.kind.is_view() {
         return read_only("Read-only: views are not editable");
     }
     let pk: Vec<String> = table
@@ -428,7 +428,7 @@ pub fn build_statements(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Column;
+    use crate::model::{Column, TableKind};
 
     fn v(s: &str) -> Value {
         Some(s.to_owned())
@@ -769,6 +769,7 @@ mod tests {
             columns,
             indexes: vec![],
             constraints: vec![],
+            ..Table::default()
         }
     }
 

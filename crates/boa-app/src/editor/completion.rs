@@ -189,10 +189,12 @@ pub(crate) mod tests {
             Schema {
                 name: "public".into(),
                 tables: vec![customers, orders],
+                ..Schema::default()
             },
             Schema {
                 name: "billing".into(),
                 tables: vec![invoices],
+                ..Schema::default()
             },
         ]
     }

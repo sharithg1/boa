@@ -270,7 +270,7 @@ impl TitleBar {
                         .flat_map(|s| {
                             s.tables
                                 .iter()
-                                .filter(|t| t.kind == boa_core::model::TableKind::View)
+                                .filter(|t| t.kind.is_view())
                                 .map(|t| (s.name.clone(), t.name.clone()))
                                 .collect::<Vec<_>>()
                         })

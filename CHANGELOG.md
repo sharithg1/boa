@@ -16,6 +16,7 @@ New shows it again).
 
 ### New
 
+- The Database Explorer shows more of a PostgreSQL database: materialized views in their own folder, functions and procedures (with their signatures), sequences, types (enums with their labels, domains and composite types), each table's triggers and the database's extensions. Double-click one, or use Show DDL from its menu, to see its definition in a new console.
 - Explain a PostgreSQL console's statement with ⌘⇧E (Explain Plan) or ⌘⌥⇧E (Explain Analyze), from the console's Explain menu or the ⌘K palette: the plan opens in the result tab as a tree with the costly steps highlighted, estimated against actual rows, time, loops and buffers, details of the selected step, and the text plan to copy. Explain Analyze runs the statement in a transaction that is rolled back, and asks first for destructive statements. Running an `EXPLAIN` or `EXPLAIN ANALYZE` you typed with ⌘↵ opens the same view, rolled back the same way (add your own `FORMAT` to get the server's output as rows instead).
 
 ### Fixed

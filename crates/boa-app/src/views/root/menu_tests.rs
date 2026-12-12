@@ -129,6 +129,7 @@ fn expanded_tree(vcx: &mut VisualTestContext) {
                     schemas: Arc::new(vec![Schema {
                         name: "public".into(),
                         tables: vec![orders()],
+                        ..Schema::default()
                     }]),
                     names_loaded: true,
                     loaded: true,

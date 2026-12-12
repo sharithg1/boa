@@ -29,6 +29,7 @@ mod concurrency_tests;
 #[cfg(test)]
 mod explain_tests;
 mod export;
+mod objects;
 mod ops;
 pub use crate::model::{
     Column, Constraint, ConstraintKind, ForeignRef, Index, QueryResult, ResultColumn, Schema,
@@ -36,6 +37,7 @@ pub use crate::model::{
 };
 pub(crate) use export::temp_path;
 pub use export::{CsvOptions, ExportProgress, ExportResult, write_file_atomic};
+pub use objects::trigger_events;
 pub(crate) use ops::wait_turn;
 pub use ops::{CancelHandle, cancelled_error};
 
@@ -288,9 +290,7 @@ fn add_relation_row(schemas: &mut [Schema], r: &tokio_postgres::Row) {
             kind: TableKind::from_relkind(&kind),
             rows: int(3).unwrap_or(0),
             size_bytes: size_bytes.unwrap_or(0),
-            columns: Vec::new(),
-            indexes: Vec::new(),
-            constraints: Vec::new(),
+            ..Table::default()
         });
     }
     let flag = |i: usize| r.try_get::<_, Option<bool>>(i).ok().flatten();
@@ -657,8 +657,8 @@ impl Pg {
         .await
     }
 
-    /// Tables, views, columns, indexes and constraints of the given schemas
-    /// only (those that exist).
+    /// Tables, views, columns, indexes, constraints, triggers, routines,
+    /// sequences and types of the given schemas only (those that exist).
     pub async fn introspect(
         &self,
         id: &str,
@@ -681,7 +681,7 @@ impl Pg {
             .filter(|name| only.contains(name))
             .map(|name| Schema {
                 name,
-                tables: Vec::new(),
+                ..Schema::default()
             })
             .collect();
         if schemas.is_empty() {
@@ -690,7 +690,13 @@ impl Pg {
         for r in s.client.query(RELATIONS, &[&only]).await? {
             add_relation_row(&mut schemas, &r);
         }
-        Self::introspect_keys(&s.client, only, &mut schemas).await?;
+        // Sent together: the connection pipelines them.
+        let ((), objects) = futures_util::future::try_join(
+            Self::introspect_keys(&s.client, only, &mut schemas),
+            objects::read_objects(&s.client, only),
+        )
+        .await?;
+        objects::attach_objects(&mut schemas, objects);
         Ok(schemas)
     }
 
@@ -1409,6 +1415,7 @@ mod tests {
         let mut schemas = vec![Schema {
             name: "s".into(),
             tables: Vec::new(),
+            ..Schema::default()
         }];
         for r in &rows {
             add_relation_row(&mut schemas, r);

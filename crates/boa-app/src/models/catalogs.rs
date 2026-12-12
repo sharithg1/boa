@@ -6,7 +6,8 @@
 //! `public` schema). For each database this holds every schema name (the
 //! scope picker's "N of M"), the introspected schemas in scope
 //! (`Backend::introspect`: tables, views, columns, keys, indexes, row
-//! estimates), and whether a load is running or failed.
+//! estimates, triggers, functions, sequences, types), the database's
+//! extensions, and whether a load is running or failed.
 //!
 //! - [`Catalogs::load`] (`loadDatabase`): lists the schema names (once, or
 //!   again with `force`), introspects the picked schemas not loaded yet and
@@ -28,7 +29,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use boa_core::model::{Schema, Table};
+use boa_core::model::{Extension, Schema, Table};
 use boa_core::redis::RedisKeys;
 use boa_core::state::prefs::{Prefs as CorePrefs, Scope};
 use boa_core::state::session::{ScopeSel, database_schemas, schema_scope_key, shown_databases};
@@ -65,6 +66,8 @@ pub struct Catalog {
     pub schema_names: Vec<String>,
     /// Introspected schemas in scope, in server order.
     pub schemas: Arc<Vec<Schema>>,
+    /// The database's extensions (Postgres), read with the schema names.
+    pub extensions: Arc<Vec<Extension>>,
     pub loading: bool,
     /// The last load's error (also shown as a toast).
     pub error: Option<String>,
@@ -372,14 +375,24 @@ impl Catalogs {
                 connection_id: id,
                 database,
             } = key.clone();
-            // 1. The schema names (cheap).
+            // 1. The schema names and the extensions (cheap).
             let names = match known_names {
                 Some(names) => names,
                 None => match backend.list_schemas(&id, &database).await {
                     Ok(names) => {
+                        // Not worth failing the load over: the tree just has no
+                        // extensions folder.
+                        let extensions = backend
+                            .extensions(&id, &database)
+                            .await
+                            .inspect_err(|e| {
+                                tracing::warn!("extensions of {database}: {}", e.message)
+                            })
+                            .unwrap_or_default();
                         let stored = this.update(cx, |this, cx| {
                             if let Some(c) = this.catalogs.get_mut(&key) {
                                 c.schema_names = names.clone();
+                                c.extensions = Arc::new(extensions);
                                 c.names_loaded = true;
                                 cx.notify();
                             }

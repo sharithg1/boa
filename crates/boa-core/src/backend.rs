@@ -37,6 +37,7 @@ use crate::error::{CmdError, CmdResult, UNREACHABLE};
 use crate::explain::{ExplainMode, Explained};
 use crate::grid::csv::{CsvDelimiter, CsvOptions as GridCsvOptions, to_csv};
 use crate::history::{self, History};
+use crate::model::{DbObject, Extension};
 use crate::pg::{
     self, CancelHandle, ConnectInfo, CsvOptions, ExportProgress, ExportResult, Pg, PingInfo,
     QueryResult, Schema,
@@ -495,6 +496,40 @@ impl Backend {
             } else {
                 i.pg.table_ddl(&id, &database, &schema, &table).await
             };
+            i.watch(&id, &database, &r);
+            r
+        })
+    }
+
+    /// DDL of any object the explorer shows: tables and views as
+    /// [`Backend::table_ddl`]; functions, sequences, types, triggers and
+    /// extensions on Postgres only.
+    pub fn object_ddl(&self, id: &str, database: &str, object: DbObject) -> BackendTask<String> {
+        if let DbObject::Table { schema, name } = &object {
+            return self.table_ddl(id, database, schema, name);
+        }
+        let (id, database) = (id.to_owned(), database.to_owned());
+        self.spawn(|i| async move {
+            if i.is_redis(&id) {
+                return Err(not_for_redis("DDL"));
+            }
+            if i.is_snowflake(&id) {
+                return Err(not_for_snowflake("This DDL"));
+            }
+            let r = i.pg.object_ddl(&id, &database, &object).await;
+            i.watch(&id, &database, &r);
+            r
+        })
+    }
+
+    /// The database's extensions (Postgres; none on the others).
+    pub fn extensions(&self, id: &str, database: &str) -> BackendTask<Vec<Extension>> {
+        let (id, database) = (id.to_owned(), database.to_owned());
+        self.spawn(|i| async move {
+            if i.is_redis(&id) || i.is_snowflake(&id) {
+                return Ok(Vec::new());
+            }
+            let r = i.pg.extensions(&id, &database).await;
             i.watch(&id, &database, &r);
             r
         })

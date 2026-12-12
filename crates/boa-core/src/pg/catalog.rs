@@ -632,6 +632,7 @@ COMMENT ON INDEX public.users_org_idx IS 'lookups';
             columns: Vec::new(),
             indexes: Vec::new(),
             constraints: Vec::new(),
+            ..Table::default()
         }
     }
 
@@ -641,10 +642,12 @@ COMMENT ON INDEX public.users_org_idx IS 'lookups';
             Schema {
                 name: "public".into(),
                 tables: vec![table("users"), table("orgs")],
+                ..Schema::default()
             },
             Schema {
                 name: "audit".into(),
                 tables: vec![table("users")],
+                ..Schema::default()
             },
         ];
         let key = |s: &str, t: &str| (s.to_owned(), t.to_owned());

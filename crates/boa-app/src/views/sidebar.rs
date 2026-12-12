@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use boa_core::connections::DbKind;
+use boa_core::model::DbObject;
 use boa_core::state::ddl::{DdlAction, DdlRequest, ddl_action};
 use boa_core::state::prefs::apply_order;
 use gpui::prelude::*;
@@ -165,18 +166,29 @@ pub fn copy_text(text: String, cx: &mut App) {
 /// "Show DDL": asks the server for the relation's DDL and opens it in a new
 /// console on that database (state/ddl.ts `openDdl`).
 pub fn show_ddl(key: DbKey, schema: String, table: String, cx: &mut App) {
+    show_object_ddl(
+        key,
+        DbObject::Table {
+            schema,
+            name: table,
+        },
+        cx,
+    );
+}
+
+/// [`show_ddl`] for any object: a function, sequence, type, trigger, extension.
+pub fn show_object_ddl(key: DbKey, object: DbObject, cx: &mut App) {
     let Some(state) = AppState::try_global(cx).cloned() else {
         return;
     };
     let req = DdlRequest {
         connection_id: key.connection_id.clone(),
         database: key.database.clone(),
-        schema,
-        table,
+        object,
     };
     let task = state
         .backend
-        .table_ddl(&req.connection_id, &req.database, &req.schema, &req.table);
+        .object_ddl(&req.connection_id, &req.database, req.object.clone());
     cx.spawn(async move |cx| {
         let result = task.await;
         let action = ddl_action(&req, result.as_ref().cloned());
@@ -373,6 +385,9 @@ impl Sidebar {
             }
             NodeKind::RedisKey { key, name, ty } => open_redis_key(key, name, ty, cx),
             NodeKind::MoreKeys { .. } => self.select(node, cx),
+            NodeKind::Object { key, object, .. } => {
+                show_object_ddl(key.clone(), object.clone(), cx)
+            }
             _ => self.toggle(node, cx),
         }
     }
@@ -735,6 +750,24 @@ impl Sidebar {
                     }),
                 )
             }
+            NodeKind::Object { key, object, .. } => {
+                let (key, ddl_object) = (key.clone(), object.clone());
+                let menu = menu
+                    .item(
+                        item("Show DDL", IconName::ScrollText).on_click(move |_, _, cx| {
+                            show_object_ddl(key.clone(), ddl_object.clone(), cx)
+                        }),
+                    )
+                    .separator()
+                    .item(copy("Copy name", IconName::Copy, object_name(object)));
+                match object_qualified_name(object) {
+                    Some(q) => menu.item(copy("Copy qualified name", IconName::Copy, q)),
+                    None => menu,
+                }
+            }
+            NodeKind::EnumLabel { label } => {
+                menu.item(copy("Copy label", IconName::Copy, label.clone()))
+            }
             NodeKind::MetaItem {
                 name, definition, ..
             } => menu
@@ -870,6 +903,7 @@ impl Sidebar {
                 | NodeKind::Schema { .. }
                 | NodeKind::Group { .. }
                 | NodeKind::Folder(_)
+                | NodeKind::ObjectGroup(_)
         );
         let el = if has_menu {
             el.context_menu(Self::context_menu(node.clone(), cx.entity().downgrade()))
@@ -1170,6 +1204,30 @@ impl Sidebar {
                     .child(icon(IconName::Settings, 16., p.quiet))
                     .child(div().truncate().child("Settings")),
             )
+    }
+}
+
+/// An object's name as "Copy name" copies it (a routine: just its name).
+fn object_name(object: &DbObject) -> String {
+    match object {
+        DbObject::Table { name, .. }
+        | DbObject::Routine { name, .. }
+        | DbObject::Sequence { name, .. }
+        | DbObject::Type { name, .. }
+        | DbObject::Trigger { name, .. }
+        | DbObject::Extension { name } => name.clone(),
+    }
+}
+
+/// `schema.name` for the objects that live in a schema (not triggers or
+/// extensions).
+fn object_qualified_name(object: &DbObject) -> Option<String> {
+    match object {
+        DbObject::Table { schema, name }
+        | DbObject::Routine { schema, name, .. }
+        | DbObject::Sequence { schema, name }
+        | DbObject::Type { schema, name } => Some(format!("{schema}.{name}")),
+        DbObject::Trigger { .. } | DbObject::Extension { .. } => None,
     }
 }
 

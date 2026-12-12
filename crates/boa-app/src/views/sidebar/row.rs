@@ -4,11 +4,11 @@
 use std::time::Duration;
 
 use boa_core::grid::table_meta::{KeyKind, MetaFolderKind};
-use boa_core::model::TableKind;
+use boa_core::model::{RoutineKind, TableKind};
 use gpui::prelude::*;
 use gpui::{Animation, AnimationExt as _, AnyElement, App, Div, Hsla, Rgba, div, px};
 
-use super::tree::{ConnInfo, Meta, Node, NodeKind};
+use super::tree::{ConnInfo, Meta, Node, NodeKind, ObjectKind};
 use crate::models::connections::ConnState;
 use crate::theme::{self, ActivePalette as _};
 use crate::views::chrome::{IconName, db_logo, icon};
@@ -146,11 +146,27 @@ pub fn node_icon(node: &Node, cutout: Hsla, cx: &App) -> Option<AnyElement> {
             if *active { p.link } else { p.quiet },
         ),
         NodeKind::Schema { .. } => icon(IconName::Boxes, ICON, p.quiet),
-        NodeKind::Group { .. } | NodeKind::Folder(_) => icon(IconName::Folder, ICON, p.quiet),
+        NodeKind::Group { .. } | NodeKind::Folder(_) | NodeKind::ObjectGroup(_) => {
+            icon(IconName::Folder, ICON, p.quiet)
+        }
         NodeKind::Table { kind, .. } => match kind {
             TableKind::View => icon(IconName::Eye, ICON, p.dim),
+            TableKind::MaterializedView => icon(IconName::Layers, ICON, p.dim),
             TableKind::Table => icon(IconName::Table2, ICON, p.dim),
         },
+        NodeKind::Object { kind, .. } => match kind {
+            ObjectKind::Routine(RoutineKind::Function) => {
+                icon(IconName::SquareFunction, ICON, p.dim)
+            }
+            ObjectKind::Routine(RoutineKind::Procedure) => icon(IconName::Workflow, ICON, p.dim),
+            ObjectKind::Sequence => icon(IconName::Hash, ICON, p.dim),
+            ObjectKind::Type(_) => icon(IconName::Shapes, ICON, p.dim),
+            ObjectKind::Trigger { disabled } => {
+                icon(IconName::Zap, ICON, if *disabled { p.faint } else { p.dim })
+            }
+            ObjectKind::Extension => icon(IconName::Puzzle, ICON, p.dim),
+        },
+        NodeKind::EnumLabel { .. } => icon(IconName::Tag, ICON, p.dim),
         NodeKind::Column { key, .. } => match key {
             Some(k) => icon(IconName::KeyRound, ICON, key_color(Some(*k))),
             None => icon(IconName::Columns3, ICON, p.dim),

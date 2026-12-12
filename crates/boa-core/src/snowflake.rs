@@ -446,6 +446,7 @@ pub fn schema_from_show(
     Schema {
         name: name.to_owned(),
         tables: out,
+        ..Schema::default()
     }
 }
 

@@ -564,6 +564,26 @@ pub fn confirm_run(
     .detach();
 }
 
+/// The console's `ConsoleEvent::ConfirmExplain` (EXPLAIN ANALYZE of a
+/// destructive statement): asks like a run, then explains `sql` if confirmed.
+pub fn confirm_explain(
+    console: Entity<Console>,
+    sql: String,
+    mode: boa_core::explain::ExplainMode,
+    risks: Vec<Risk>,
+    production: bool,
+    cx: &mut App,
+) {
+    let key = console.read(cx).key.clone();
+    let task = ask_run(&key, risks, production, cx);
+    cx.spawn(async move |cx| {
+        if task.await {
+            console.update(cx, |c, cx| c.execute_explain(sql, mode, cx));
+        }
+    })
+    .detach();
+}
+
 /// Resolves true to go ahead with closing the sessions of `connection_id`
 /// (all connections when None): no transaction is open, or the user accepts
 /// that it is rolled back (`confirmCloseTx`).

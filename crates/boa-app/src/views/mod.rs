@@ -37,6 +37,7 @@ pub mod json_viewer;
 pub mod pager;
 pub mod panel_resize;
 pub mod password_prompt;
+pub mod plan_view;
 pub mod query_history;
 pub mod right_panel;
 pub mod root;

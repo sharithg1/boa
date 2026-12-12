@@ -46,6 +46,7 @@ pub const USED_ICONS: &[IconName] = &[
     IconName::Layers,
     IconName::Link2,
     IconName::ListOrdered,
+    IconName::ListTree,
     IconName::Lock,
     IconName::Minus,
     IconName::Palette,

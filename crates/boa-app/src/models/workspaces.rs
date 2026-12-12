@@ -258,7 +258,7 @@ impl Workspaces {
             .map(|ws| {
                 ws.tabs
                     .iter()
-                    .filter(|t| t.console().is_some_and(|c| c.read(cx).result.is_some()))
+                    .filter(|t| t.console().is_some_and(|c| c.read(cx).has_output()))
                     .cloned()
                     .collect()
             })
@@ -270,7 +270,7 @@ impl Workspaces {
         let id = self.bottom_view.as_ref()?;
         let tab = self.active_workspace()?.tab(id)?;
         let console = tab.console()?;
-        console.read(cx).result.is_some().then(|| console.clone())
+        console.read(cx).has_output().then(|| console.clone())
     }
 
     /// Keeps new ids clear of restored ones (store.ts `reserveIds`).

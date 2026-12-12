@@ -18,6 +18,8 @@ use gpui::{
 use kit::theme::picker::{ThemePicker, ThemePickerEvent};
 use kit::toasts::ToastsView;
 
+use boa_core::explain::ExplainMode;
+
 use super::bottom_panel::BottomPanel;
 use super::command_palette::{CommandPalette, PaletteEvent};
 use super::panel_resize::{self, HANDLE, PanelDrag};
@@ -240,8 +242,10 @@ impl RootView {
         self.palette_over = Self::over_dialog(window, cx);
         let view = cx.new(|cx| CommandPalette::new(window, cx));
         let events = cx.subscribe_in(&view, window, |this, _, event, window, cx| {
-            let PaletteEvent::Dismissed = event;
             this.close_palette(window, cx);
+            if let PaletteEvent::Explain(mode) = event {
+                this.explain(*mode, window, cx);
+            }
         });
         let input = view.read(cx).input().clone();
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -561,6 +565,17 @@ impl RootView {
         self.layout.update(cx, |l, cx| l.toggle(panel, cx));
     }
 
+    /// ⌘⇧E / ⌘⌥⇧E and the palette's Explain commands: the active
+    /// console's statement (nothing over a dialog, a list or Settings).
+    fn explain(&mut self, mode: ExplainMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay_open(window, cx) || self.layout.read(cx).settings().is_some() {
+            return;
+        }
+        self.workspace.update(cx, |w, cx| {
+            w.explain(mode, cx);
+        });
+    }
+
     fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.layout.update(cx, |l, cx| l.set_settings(None, cx));
     }
@@ -647,6 +662,12 @@ impl RootView {
         }))
         // GuardDialogs.tsx useTxShortcuts: only with a transaction open, and
         // not while a dialog is open (Settings doesn't count).
+        .on_action(cx.listener(|this, _: &ExplainPlan, window, cx| {
+            this.explain(ExplainMode::Plan, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &ExplainAnalyze, window, cx| {
+            this.explain(ExplainMode::Analyze, window, cx);
+        }))
         .on_action(cx.listener(|this, _: &Commit, window, cx| {
             if this.overlay_open(window, cx) || !super::tx_controls::shortcut(true, cx) {
                 cx.propagate();

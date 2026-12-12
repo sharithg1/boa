@@ -103,6 +103,15 @@ actions!(
         RunOrArm,
         /// ⌘↵ in the value editor: save the value (Phase 4).
         SaveValue,
+        /// ⌘⇧E (`Workspace`), the console toolbar's Explain menu, "Explain Plan"
+        /// in the ⌘K palette: EXPLAIN the selection, else the statement under
+        /// the caret, of the active Postgres console; the plan opens in its
+        /// result tab (views::workspace `explain`, views::plan_view).
+        ExplainPlan,
+        /// ⌘⌥⇧E: EXPLAIN ANALYZE likewise. Runs the statement (after the
+        /// destructive-statement guard) inside a transaction that is rolled
+        /// back.
+        ExplainAnalyze,
         /// "Execute" in a console's right-click menu (no key; it shows ⌘↵):
         /// run the selection, else the statement under the caret, offering
         /// the chooser when several start there, as the toolbar's ▷ (editor).
@@ -137,6 +146,18 @@ actions!(
         AddRow,
         /// ⌘↵ in a table tab's grid: preview and submit the staged edits (Phase 5).
         SubmitEdits,
+    ]
+);
+
+// ── Plan viewer (key context `PlanView`; views::plan_view) ──────────────────
+// ↑ ↓ (`SelectPrevious` / `SelectNext`) move, Enter (`Confirm`) folds.
+actions!(
+    boa,
+    [
+        /// ← in the plan tree: fold the selected node, else select its parent.
+        PlanFold,
+        /// → in the plan tree: unfold the selected node, else select its first child.
+        PlanUnfold,
     ]
 );
 

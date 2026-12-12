@@ -11,6 +11,7 @@
 //! The root view owns the open palette (see [`crate::views::root`]); this
 //! view emits [`PaletteEvent::Dismissed`] when it should close.
 
+use boa_core::explain::ExplainMode;
 use boa_core::grid::format::{FuzzyHit, ago, compact_count, fuzzy, highlight_runs, tile_hue};
 use boa_core::state::prefs::apply_order;
 use boa_core::state::session::table_key;
@@ -74,6 +75,8 @@ pub enum ActionKind {
     ColorTheme,
     /// Shows the running version's release notes (Help → What's New).
     WhatsNew,
+    /// EXPLAIN / EXPLAIN ANALYZE of the active console's statement (⌘⇧E / ⌘⌥⇧E).
+    Explain(ExplainMode),
     /// Reformats the active console (⌥⌘L).
     ReformatSql,
 }
@@ -89,7 +92,7 @@ pub struct PaletteAction {
 }
 
 /// The palette's commands.
-pub const ACTIONS: [PaletteAction; 4] = [
+pub const ACTIONS: [PaletteAction; 6] = [
     PaletteAction {
         id: "history",
         label: "Query History",
@@ -128,6 +131,29 @@ pub const ACTIONS: [PaletteAction; 4] = [
             "version",
         ],
         kind: ActionKind::WhatsNew,
+    },
+    PaletteAction {
+        id: "explain",
+        label: "Explain Plan",
+        keys: "⌘⇧E",
+        words: &["explain", "plan", "query", "cost", "statement", "sql"],
+        kind: ActionKind::Explain(ExplainMode::Plan),
+    },
+    PaletteAction {
+        id: "explain-analyze",
+        label: "Explain Analyze",
+        keys: "⌘⌥⇧E",
+        words: &[
+            "explain",
+            "analyze",
+            "analyse",
+            "plan",
+            "query",
+            "timing",
+            "profile",
+            "statement",
+        ],
+        kind: ActionKind::Explain(ExplainMode::Analyze),
     },
     PaletteAction {
         id: "reformat",
@@ -383,6 +409,9 @@ pub fn highlighted(text: &str, idxs: &[usize], p: &Palette) -> StyledText {
 pub enum PaletteEvent {
     /// Close it (Esc, a click outside, or after opening something).
     Dismissed,
+    /// Close it, then explain the active console's statement (the root
+    /// view does, once the focus is back in the editor).
+    Explain(ExplainMode),
 }
 
 /// A selectable entry, in list order.
@@ -518,6 +547,14 @@ impl CommandPalette {
     }
 
     fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        if let Choice::Action(PaletteAction {
+            kind: ActionKind::Explain(mode),
+            ..
+        }) = choice
+        {
+            cx.emit(PaletteEvent::Explain(mode));
+            return;
+        }
         cx.emit(PaletteEvent::Dismissed);
         let Some(state) = AppState::try_global(cx).cloned() else {
             return;
@@ -535,6 +572,7 @@ impl CommandPalette {
                 // After the palette has closed (and given the focus back).
                 ActionKind::ColorTheme => crate::app::open_theme_picker(cx),
                 ActionKind::WhatsNew => crate::app::show_whats_new(cx),
+                ActionKind::Explain(_) => {}
                 ActionKind::ReformatSql => crate::app::reformat_console(cx),
             },
         }
@@ -689,6 +727,7 @@ impl CommandPalette {
             ActionKind::History => BoaIcon::History.icon(),
             ActionKind::ColorTheme => gpui_component::Icon::new(IconName::Palette),
             ActionKind::WhatsNew => gpui_component::Icon::new(IconName::Info),
+            ActionKind::Explain(_) => gpui_component::Icon::new(IconName::ListTree),
             ActionKind::ReformatSql => gpui_component::Icon::new(IconName::TextAlignStart),
         };
         Self::row_shell(i, selected, p, cx)

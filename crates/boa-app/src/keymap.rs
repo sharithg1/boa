@@ -5,10 +5,11 @@
 //! | Context | Set by | Holds |
 //! |---|---|---|
 //! | (none) | | app keys: ⌘Q, ⌘M, ⌘H, ⌥⌘H, ⌃⌘F (a binding without a context counts as the deepest: never bind one a view also binds) |
-//! | [`WORKSPACE`] | the main window's root view | the global shortcuts of App.tsx, and ⌘⌥T (colour theme; VS Code's ⌘K ⌘T would make ⌘K wait for a second key) |
+//! | [`WORKSPACE`] | the main window's root view | the global shortcuts of App.tsx, ⌘⌥T (colour theme; VS Code's ⌘K ⌘T would make ⌘K wait for a second key), ⌘⇧E / ⌘⌥⇧E (Explain / Explain Analyze the console's statement) |
 //! | [`SQL_EDITOR`] | the console editor | ⌘↵, Ctrl+Space, Tab, ⌥⌘L (in `SqlEditor > Input`); ↑ ↓ PgUp PgDn Enter Esc in `SqlCompletion > Input`, ↑ ↓ Enter Esc in `StatementChooser > Input`, while open |
 //! | [`RESULT_GRID`] / [`GRID_CELL_EDITOR`] | the result grid / its inline input | DataGrid.tsx keys |
 //! | [`VALUE_EDITOR`] / [`JSON_VIEWER`] | value editor / JSON viewer | ⌘↵, Esc / Esc |
+//! | [`PLAN_VIEW`] | the query plan viewer's tree | ↑ ↓ Enter ← → |
 //! | [`FILTER_BAR`] | table filter bar (Phase 5) | Enter, Esc |
 //! | [`SIDEBAR`] | Database Explorer | ↑ ↓ → ← Enter in the tree |
 //! | [`RIGHT_PANEL`] | right panel | Esc in its search |
@@ -33,7 +34,7 @@
 //! - `Input` (every text field and the code editor, about 86 bindings): arrows,
 //!   ⌥←/→, ⇧⌥←/→/↑/↓, ⌘⌥↑/↓, ⌘A/C/X/V/Z, ⌘⇧Z, ⌘F, ⌘⇧F, ⌘., ⌘[ ⌘], Enter,
 //!   ⇧Enter, ⌘Enter, Esc, Tab, ⇧Tab, Home/End… None of the global shortcuts
-//!   (⌘K ⌘P ⌘⌥E ⌘O ⌘, ⌘T ⌘W ⌥N ⌥1–9 ⌥↑ ⌥↓ ⌥B ⌥E ⌥J ⌘⇧↵ ⌘⇧⌫) is bound
+//!   (⌘K ⌘P ⌘⌥E ⌘O ⌘, ⌘T ⌘W ⌥N ⌥1–9 ⌥↑ ⌥↓ ⌥B ⌥E ⌥J ⌘⇧↵ ⌘⇧⌫ ⌘⇧E ⌘⌥⇧E) is bound
 //!   there, so they reach the `Workspace` bindings from inside the editor too
 //!   ("shortcuts work everywhere, including inside the editor"). Where a view
 //!   must override an Input key it binds it in `<View> > Input` (same depth
@@ -82,6 +83,8 @@ pub const GRID_CELL_EDITOR: &str = "GridCellEditor";
 pub const VALUE_EDITOR: &str = crate::views::value_editor::CONTEXT;
 /// The JSON viewer.
 pub const JSON_VIEWER: &str = crate::views::json_viewer::CONTEXT;
+/// The query plan viewer (Explain).
+pub const PLAN_VIEW: &str = crate::views::plan_view::CONTEXT;
 /// A table tab's WHERE / ORDER BY bar (Phase 5).
 pub const FILTER_BAR: &str = "FilterBar";
 /// The Database Explorer.
@@ -190,6 +193,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         // GuardDialogs / TxControls.
         KeyBinding::new("cmd-shift-enter", Commit, workspace),
         KeyBinding::new("cmd-shift-backspace", Rollback, workspace),
+        // Query plans of the active console (DataGrip's ⌘⇧E-ish). Neither
+        // key is bound by gpui-component's Input, so they work from inside
+        // the editor; ⌘ means the ⌥ rule doesn't apply.
+        KeyBinding::new("cmd-shift-e", ExplainPlan, workspace),
+        KeyBinding::new("cmd-alt-shift-e", ExplainAnalyze, workspace),
         // App.tsx handles these before its `overlay` check, so they work
         // over a dialog too. gpui-component draws its dialogs (connection
         // dialog, password prompt, guard dialogs, edit preview) outside the
@@ -244,6 +252,16 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("down", SelectNext, armed),
         KeyBinding::new("enter", Confirm, armed),
         KeyBinding::new("escape", Dismiss, armed),
+    ]);
+
+    // The plan viewer's tree.
+    let plan = Some(PLAN_VIEW);
+    keys.extend([
+        KeyBinding::new("up", SelectPrevious, plan),
+        KeyBinding::new("down", SelectNext, plan),
+        KeyBinding::new("enter", Confirm, plan),
+        KeyBinding::new("left", PlanFold, plan),
+        KeyBinding::new("right", PlanUnfold, plan),
     ]);
 
     // Result grid (DataGrid.tsx). The edit keys take ⌘ or Ctrl
@@ -464,6 +482,8 @@ mod tests {
             "alt-j",
             "cmd-shift-enter",
             "cmd-shift-backspace",
+            "cmd-shift-e",
+            "cmd-alt-shift-e",
         ] {
             assert!(bound(k), "{k} is not bound in Workspace");
         }

@@ -527,6 +527,25 @@ impl SqlEditor {
         Some(sql)
     }
 
+    /// What Explain takes (no arming): the armed statement if there is one
+    /// (and disarms), else the selection, else the statement under the
+    /// caret. None in a Redis console or on a blank line between statements.
+    pub fn take_explain_target(&mut self, cx: &mut Context<Self>) -> Option<String> {
+        if self.redis {
+            return None;
+        }
+        if let Some(armed) = self.armed.take() {
+            cx.notify();
+            let text = self.text(cx);
+            return armed
+                .items
+                .get(armed.selected)
+                .map(|s| s.text(&text).to_owned());
+        }
+        let state = self.state.read(cx);
+        sql_to_run_in(&state.value(), state.selected_range(), self.dialect)
+    }
+
     /// ⌘↵ (Workspace.tsx `run`): runs the armed statement if there is one,
     /// else the selection; otherwise arms the statement under the caret
     /// (offering its enclosing statements when inside a subquery). `direct`

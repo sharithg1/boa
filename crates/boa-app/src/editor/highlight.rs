@@ -256,6 +256,7 @@ mod tests {
                 }],
                 ..Table::default()
             }],
+            ..Schema::default()
         }];
         let catalog = Catalog::from_schemas(&schemas);
         let sql = "-- top\nselect count(*), total::int from public.orders where id = $1 and s = 'x' limit 10;";

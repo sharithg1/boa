@@ -49,39 +49,235 @@ pub struct QueryResult {
     pub tx: TxState,
 }
 
-/// A schema and the tables / views in it.
+/// A schema and the objects in it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Schema {
     pub name: String,
     pub tables: Vec<Table>,
+    /// Postgres: functions and procedures (not aggregates or window
+    /// functions), extensions' own left out. By name, then arguments.
+    pub routines: Vec<Routine>,
+    /// Postgres: sequences, extensions' own left out.
+    pub sequences: Vec<Sequence>,
+    /// Postgres: enums, domains and composite types (not tables' row
+    /// types), extensions' own left out.
+    pub types: Vec<UserType>,
 }
 
-/// Table or view (materialized views count as views). Serializes as
-/// `"table"` / `"view"`.
+/// Table, view or materialized view. Serializes as `"table"` / `"view"` /
+/// `"materializedView"`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 pub enum TableKind {
     #[default]
     Table,
     View,
+    MaterializedView,
 }
 
 impl TableKind {
-    /// From `pg_class.relkind`: `v` and `m` are views, anything else a table.
+    /// From `pg_class.relkind`: `v` a view, `m` a materialized view,
+    /// anything else a table.
     pub fn from_relkind(relkind: &str) -> Self {
-        if relkind == "v" || relkind == "m" {
-            Self::View
-        } else {
-            Self::Table
+        match relkind {
+            "v" => Self::View,
+            "m" => Self::MaterializedView,
+            _ => Self::Table,
         }
     }
 
-    /// `"table"` or `"view"`.
+    /// `"table"`, `"view"` or `"materialized view"`.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Table => "table",
             Self::View => "view",
+            Self::MaterializedView => "materialized view",
+        }
+    }
+
+    /// A view or a materialized view: read-only, defined by a query.
+    pub fn is_view(self) -> bool {
+        matches!(self, Self::View | Self::MaterializedView)
+    }
+}
+
+/// `pg_proc.prokind` of what the explorer lists.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RoutineKind {
+    /// `f`
+    #[default]
+    Function,
+    /// `p`
+    Procedure,
+}
+
+impl RoutineKind {
+    /// From `pg_proc.prokind` (`f`, `p`); aggregates and window functions
+    /// are not listed.
+    pub fn from_prokind(prokind: &str) -> Option<Self> {
+        match prokind {
+            "f" => Some(Self::Function),
+            "p" => Some(Self::Procedure),
+            _ => None,
+        }
+    }
+}
+
+/// A function or procedure (one overload).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Routine {
+    pub name: String,
+    pub kind: RoutineKind,
+    /// The arguments that identify the overload, as Postgres renders them
+    /// (`pg_get_function_identity_arguments`: `a integer, VARIADIC b text[]`).
+    pub args: String,
+    /// What it returns (`pg_get_function_result`: `integer`, `SETOF
+    /// orders`, `TABLE(id bigint)`); none for a procedure.
+    pub result: Option<String>,
+    /// `plpgsql`, `sql`, `c`, …
+    pub language: String,
+}
+
+impl Routine {
+    /// `name(args)`: its label in the explorer, and how it is told apart
+    /// from its overloads.
+    pub fn signature(&self) -> String {
+        format!("{}({})", self.name, self.args)
+    }
+}
+
+/// A sequence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sequence {
+    pub name: String,
+    /// `bigint`, `integer` or `smallint`.
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// The column it belongs to (`orders.id`: serial or identity), if any.
+    pub owned_by: Option<String>,
+}
+
+/// What kind of type a [`UserType`] is (`pg_type.typtype`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TypeKind {
+    /// `e`
+    #[default]
+    Enum,
+    /// `d`
+    Domain,
+    /// `c` (a free-standing composite type, not a table's row type).
+    Composite,
+}
+
+impl TypeKind {
+    /// From `pg_type.typtype` (`e`, `d`, `c`).
+    pub fn from_typtype(typtype: &str) -> Option<Self> {
+        match typtype {
+            "e" => Some(Self::Enum),
+            "d" => Some(Self::Domain),
+            "c" => Some(Self::Composite),
+            _ => None,
+        }
+    }
+
+    /// `"enum"`, `"domain"` or `"composite"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Enum => "enum",
+            Self::Domain => "domain",
+            Self::Composite => "composite",
+        }
+    }
+}
+
+/// A user-defined type: an enum, a domain or a composite type.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserType {
+    pub name: String,
+    pub kind: TypeKind,
+    /// Enums: the labels, in their sort order.
+    pub labels: Vec<String>,
+    /// Domains: the underlying type (`format_type`: `numeric(10,2)`).
+    pub base_type: Option<String>,
+    /// Composite types: the attributes (`name`, `ty`; always nullable).
+    pub attributes: Vec<Column>,
+}
+
+/// A trigger on a table (not the internal ones behind foreign keys).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trigger {
+    pub name: String,
+    /// `CREATE TRIGGER …` (`pg_get_triggerdef(oid, true)`).
+    pub definition: String,
+    /// `ALTER TABLE … DISABLE TRIGGER` was run on it.
+    pub disabled: bool,
+}
+
+/// An extension installed in a database.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Extension {
+    pub name: String,
+    pub version: String,
+    /// The schema its objects live in.
+    pub schema: String,
+}
+
+/// A database object whose DDL can be shown (`Backend::object_ddl`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DbObject {
+    /// A table, view, materialized view or foreign table.
+    Table {
+        schema: String,
+        name: String,
+    },
+    /// A function or procedure; `args` as [`Routine::args`] tells the overload.
+    Routine {
+        schema: String,
+        name: String,
+        args: String,
+    },
+    Sequence {
+        schema: String,
+        name: String,
+    },
+    /// An enum, domain or composite type.
+    Type {
+        schema: String,
+        name: String,
+    },
+    Trigger {
+        schema: String,
+        table: String,
+        name: String,
+    },
+    Extension {
+        name: String,
+    },
+}
+
+impl DbObject {
+    /// How a message names it: `public.users`, `public.f(a integer)`,
+    /// `audit on public.users`, `pgcrypto`.
+    pub fn display_name(&self) -> String {
+        match self {
+            Self::Table { schema, name }
+            | Self::Sequence { schema, name }
+            | Self::Type { schema, name } => format!("{schema}.{name}"),
+            Self::Routine { schema, name, args } => format!("{schema}.{name}({args})"),
+            Self::Trigger {
+                schema,
+                table,
+                name,
+            } => format!("{name} on {schema}.{table}"),
+            Self::Extension { name } => name.clone(),
         }
     }
 }
@@ -100,6 +296,8 @@ pub struct Table {
     pub indexes: Vec<Index>,
     /// Tables: primary key, unique, foreign key, check and exclusion constraints.
     pub constraints: Vec<Constraint>,
+    /// Postgres tables and views: their triggers, by name.
+    pub triggers: Vec<Trigger>,
 }
 
 /// A column of a table or view.
@@ -224,11 +422,14 @@ mod tests {
             ("p", TableKind::Table),
             ("f", TableKind::Table),
             ("v", TableKind::View),
-            ("m", TableKind::View),
         ] {
             assert_eq!(TableKind::from_relkind(relkind), kind);
             assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
         }
+        let matview = TableKind::from_relkind("m");
+        assert_eq!(matview, TableKind::MaterializedView);
+        assert!(matview.is_view() && TableKind::View.is_view() && !TableKind::Table.is_view());
+        assert_eq!(serde_json::to_value(matview).unwrap(), "materializedView");
         let t = serde_json::to_value(Table {
             name: "t".into(),
             columns: vec![Column {
@@ -242,5 +443,57 @@ mod tests {
         assert_eq!(t["kind"], "table");
         assert_eq!(t["sizeBytes"], 0);
         assert_eq!(t["columns"][0]["type"], "int");
+    }
+
+    #[test]
+    fn object_kinds_and_names() {
+        assert_eq!(RoutineKind::from_prokind("f"), Some(RoutineKind::Function));
+        assert_eq!(RoutineKind::from_prokind("p"), Some(RoutineKind::Procedure));
+        assert_eq!(RoutineKind::from_prokind("a"), None);
+        assert_eq!(RoutineKind::from_prokind("w"), None);
+        for (code, kind) in [
+            ("e", TypeKind::Enum),
+            ("d", TypeKind::Domain),
+            ("c", TypeKind::Composite),
+        ] {
+            assert_eq!(TypeKind::from_typtype(code), Some(kind));
+        }
+        assert_eq!(TypeKind::from_typtype("b"), None);
+        let f = Routine {
+            name: "add".into(),
+            args: "a integer, b integer".into(),
+            ..Routine::default()
+        };
+        assert_eq!(f.signature(), "add(a integer, b integer)");
+        let name = |o: DbObject| o.display_name();
+        assert_eq!(
+            name(DbObject::Routine {
+                schema: "public".into(),
+                name: "add".into(),
+                args: "a integer".into()
+            }),
+            "public.add(a integer)"
+        );
+        assert_eq!(
+            name(DbObject::Trigger {
+                schema: "public".into(),
+                table: "users".into(),
+                name: "touch".into()
+            }),
+            "touch on public.users"
+        );
+        assert_eq!(
+            name(DbObject::Sequence {
+                schema: "s".into(),
+                name: "q".into()
+            }),
+            "s.q"
+        );
+        assert_eq!(
+            name(DbObject::Extension {
+                name: "pgcrypto".into()
+            }),
+            "pgcrypto"
+        );
     }
 }

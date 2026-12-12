@@ -1,24 +1,26 @@
-//! "DDL" on a table, the UI half: ported from `ui/src/state/ddl.ts` (no tests
-//! in the source). Used by the explorer's context menu (Sidebar.tsx, "DDL")
-//! and the table tab's toolbar button (Workspace.tsx).
+//! "DDL" on a table (or a function, sequence, type, trigger, extension), the
+//! UI half: ported from `ui/src/state/ddl.ts` (no tests in the source). Used
+//! by the explorer's context menu (Sidebar.tsx, "DDL") and the table tab's
+//! toolbar button (Workspace.tsx).
 //!
-//! The DDL itself comes from the server: `Backend::table_ddl` (=
-//! `crate::pg::catalog`'s `table_ddl`, for tables, views, materialized views
-//! and foreign tables). The UI only opens it in a new console on that
+//! The DDL itself comes from the server: `Backend::object_ddl` (=
+//! `crate::pg::catalog`'s `table_ddl` for tables, views, materialized views
+//! and foreign tables, `crate::pg::objects` for the rest). The UI only opens
+//! it in a new console on that
 //! database (`newQueryTab(connectionId, database, sql)`: the lowest free
 //! `console_N` title, selecting the database) or shows an error toast.
 
 use crate::error::CmdError;
+use crate::model::DbObject;
 
 use super::reconnect::{Toast, ToastKind};
 
-/// The table whose DDL to show.
+/// The object whose DDL to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DdlRequest {
     pub connection_id: String,
     pub database: String,
-    pub schema: String,
-    pub table: String,
+    pub object: DbObject,
 }
 
 /// What to do with `Backend::table_ddl`'s answer (`openDdl`).
@@ -34,9 +36,10 @@ pub enum DdlAction {
     Toast(Toast),
 }
 
-/// The error toast's title: "No DDL for {schema}.{table}".
-pub fn ddl_error_title(schema: &str, table: &str) -> String {
-    format!("No DDL for {schema}.{table}")
+/// The error toast's title: "No DDL for {schema}.{table}" (or the object's
+/// [`DbObject::display_name`]).
+pub fn ddl_error_title(object: &DbObject) -> String {
+    format!("No DDL for {}", object.display_name())
 }
 
 /// What `openDdl` does with `table_ddl`'s result.
@@ -48,8 +51,7 @@ pub fn ddl_action(req: &DdlRequest, result: Result<String, &CmdError>) -> DdlAct
             sql,
         },
         Err(e) => DdlAction::Toast(
-            Toast::new(ToastKind::Error, ddl_error_title(&req.schema, &req.table))
-                .body(e.message.clone()),
+            Toast::new(ToastKind::Error, ddl_error_title(&req.object)).body(e.message.clone()),
         ),
     }
 }
@@ -63,8 +65,10 @@ mod tests {
         DdlRequest {
             connection_id: "c1".into(),
             database: "app".into(),
-            schema: "public".into(),
-            table: "users".into(),
+            object: DbObject::Table {
+                schema: "public".into(),
+                name: "users".into(),
+            },
         }
     }
 
@@ -94,5 +98,18 @@ mod tests {
         );
         assert_eq!(t.key, None);
         assert_eq!(t.ttl_ms, DEFAULT_TOAST_TTL_MS);
+
+        let req = DdlRequest {
+            object: DbObject::Routine {
+                schema: "public".into(),
+                name: "add".into(),
+                args: "a integer".into(),
+            },
+            ..req()
+        };
+        let DdlAction::Toast(t) = ddl_action(&req, Err(&err)) else {
+            panic!("expected a toast");
+        };
+        assert_eq!(t.title, "No DDL for public.add(a integer)");
     }
 }

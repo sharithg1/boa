@@ -813,3 +813,108 @@ fn scope_picker_enter_applies_and_escape_cancels(cx: &mut TestAppContext) {
     });
     assert_eq!(ids, ["c1"], "still collapsed");
 }
+
+/// The other objects of `boa_fx` (fixtures) load with the schema, the
+/// database's extensions with its schema names, and ↵ on a function opens
+/// its DDL in a new console (skipped without PGHOST).
+#[gpui::test]
+fn functions_and_extensions_load_and_open_their_ddl(cx: &mut TestAppContext) {
+    let Some(pg) = pg() else { return };
+    cx.executor().allow_parking();
+    let dir = TempDir::new("objects");
+    save(dir.path(), config("c1", &pg), Some(pg.password.clone()));
+    init(cx, dir.path());
+    load_saved(cx, dir.path());
+    connect_live(cx, "c1");
+    let key = DbKey::new("c1", pg.database.clone());
+    wait_for_schemas(cx, &key, &["public"]);
+    if !cx.read(|cx| {
+        AppState::global(cx)
+            .catalogs
+            .read(cx)
+            .get(&key)
+            .is_some_and(|c| c.schema_names.iter().any(|n| n == "boa_fx"))
+    }) {
+        eprintln!("no boa_fx (run scripts/dev-fixtures.sh): skipping");
+        return;
+    }
+    set_scope(cx, &key.scope_key(), Scope::Some(vec!["boa_fx".into()]));
+    wait_for_schemas(cx, &key, &["boa_fx"]);
+    cx.read(|cx| {
+        let catalogs = AppState::global(cx).catalogs.read(cx);
+        let c = catalogs.get(&key).unwrap();
+        assert!(c.extensions.iter().any(|e| e.name == "citext"));
+        let fx = &c.schemas[0];
+        assert!(fx.routines.iter().any(|r| r.name == "slow"));
+        assert!(fx.types.iter().any(|t| t.name == "mood"));
+        assert!(fx.sequences.iter().any(|s| s.name == "ticket_no"));
+    });
+
+    let (sidebar, mut vcx) = open_sidebar(&mut *cx);
+    let fx = format!("c1/{}/boa_fx", pg.database);
+    let function = format!("{fx}/#function/slow(seconds double precision)");
+    vcx.update(|_, cx| {
+        let prefs = AppState::global(cx).prefs.clone();
+        prefs.update(cx, |p, cx| {
+            p.update(cx, |p| {
+                for id in ["c1".to_owned(), format!("c1/{}", pg.database), fx.clone()] {
+                    p.set_expanded(&id, true);
+                }
+                p.set_expanded(&format!("{fx}/#function"), true);
+                p.set_expanded(&format!("c1/{}/#extensions", pg.database), true);
+            })
+        });
+    });
+    redraw(&mut vcx);
+    let ids: Vec<String> = vcx.read(|cx| {
+        sidebar
+            .read(cx)
+            .nodes()
+            .iter()
+            .map(|n| n.id.clone())
+            .collect()
+    });
+    for id in [
+        format!("{fx}/#materialized view"),
+        format!("{fx}/#procedure"),
+        format!("{fx}/#sequence"),
+        format!("{fx}/#type"),
+        function.clone(),
+        format!("c1/{}/#extensions/citext", pg.database),
+    ] {
+        assert!(ids.contains(&id), "{id} in {ids:?}");
+    }
+
+    // ↵ on the function: its DDL in a new console on that database.
+    let node = vcx.read(|cx| {
+        sidebar
+            .read(cx)
+            .nodes()
+            .iter()
+            .find(|n| n.id == function)
+            .cloned()
+            .unwrap()
+    });
+    vcx.update(|_, cx| sidebar.update(cx, |s, cx| s.open(&node, cx)));
+    let sql = |cx: &gpui::App| -> Option<String> {
+        let w = AppState::global(cx).workspaces.read(cx);
+        let tab = w.workspace(&key)?.tabs.iter().find_map(|t| t.console())?;
+        Some(tab.read(cx).sql.clone())
+    };
+    let start = Instant::now();
+    loop {
+        vcx.run_until_parked();
+        if vcx.read(|cx| sql(cx)).is_some() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "no DDL console");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ddl = vcx.read(|cx| sql(cx)).unwrap();
+    assert!(
+        ddl.starts_with(
+            "CREATE OR REPLACE FUNCTION boa_fx.slow(seconds double precision DEFAULT 10)"
+        ),
+        "{ddl}"
+    );
+}

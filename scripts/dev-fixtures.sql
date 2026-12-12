@@ -7,6 +7,7 @@
 --
 -- What it owns (dropped and rebuilt on every run, so don't keep work there):
 --   database boa_dev:  schemas boa_fx, boa_fx_many, "boa_fx_ünïcødé", boa_fx_empty
+--                      (and the citext extension, installed in boa_fx)
 --   database boa_dev2: created if missing; schema boa_fx2 and its public.products / public.stock
 --   role boa_ro (password boa_ro): read-only (SELECT on the fixture schemas,
 --                       default_transaction_read_only = on)
@@ -383,6 +384,28 @@ CREATE FUNCTION boa_fx.fail(msg text DEFAULT 'boom')
 RETURNS void
 LANGUAGE plpgsql
 AS $fn$ BEGIN RAISE EXCEPTION '%', msg USING DETAIL = 'raised by boa_fx.fail', HINT = 'it always does'; END $fn$;
+
+-- Other explorer objects: a procedure, a trigger, a sequence, a composite type
+-- and an extension (whose own functions and types the explorer leaves out). ----
+CREATE PROCEDURE boa_fx.bump(counter text, step integer DEFAULT 1)
+LANGUAGE sql
+AS $fn$ UPDATE boa_fx.counters SET hits = hits + step WHERE name = counter $fn$;
+COMMENT ON PROCEDURE boa_fx.bump(text, integer) IS 'Adds to a counter';
+
+CREATE FUNCTION boa_fx.touch_counter() RETURNS trigger
+LANGUAGE plpgsql
+AS $fn$ BEGIN NEW.hits := greatest(NEW.hits, 0); RETURN NEW; END $fn$;
+CREATE TRIGGER counters_touch BEFORE INSERT OR UPDATE ON boa_fx.counters
+    FOR EACH ROW EXECUTE FUNCTION boa_fx.touch_counter();
+COMMENT ON TRIGGER counters_touch ON boa_fx.counters IS 'Never negative';
+
+CREATE SEQUENCE boa_fx.ticket_no AS integer START WITH 1000 INCREMENT BY 10 CACHE 5;
+COMMENT ON SEQUENCE boa_fx.ticket_no IS 'A free-standing sequence';
+
+CREATE TYPE boa_fx.money_range AS (low numeric(10, 2), high numeric(10, 2), currency char(3));
+COMMENT ON TYPE boa_fx.money_range IS 'A composite type';
+
+CREATE EXTENSION IF NOT EXISTS citext SCHEMA boa_fx;
 
 -- boa_fx_many: 50 tables, chained FKs, varied widths. --------------------------
 DO $$

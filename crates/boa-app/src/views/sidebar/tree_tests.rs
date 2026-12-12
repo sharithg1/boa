@@ -76,6 +76,7 @@ fn orders() -> Table {
                 references: None,
             },
         ],
+        ..Table::default()
     }
 }
 
@@ -107,6 +108,7 @@ fn catalogs() -> Catalogs {
             schemas: Arc::new(vec![Schema {
                 name: "public".into(),
                 tables: vec![customers(), orders(), view()],
+                ..Schema::default()
             }]),
             names_loaded: true,
             loaded: true,
@@ -404,6 +406,7 @@ fn views_toggle_hides_the_views_folder() {
             schemas: Arc::new(vec![Schema {
                 name: "public".into(),
                 tables: vec![view()],
+                ..Schema::default()
             }]),
             names_loaded: true,
             ..Catalog::default()
@@ -735,6 +738,7 @@ fn snowflake_databases_list_schemas_and_tables_like_postgres() {
                     }],
                     ..Table::default()
                 }],
+                ..Schema::default()
             }]),
             names_loaded: true,
             loaded: true,
@@ -756,5 +760,267 @@ fn snowflake_databases_list_schemas_and_tables_like_postgres() {
     assert_eq!(
         connection_string(&s, None),
         "snowflake://ANN@myorg-acct/ANALYTICS"
+    );
+}
+
+/// A catalog with every kind of object the explorer lists besides tables.
+fn objects_catalogs() -> Catalogs {
+    use boa_core::model::{Extension, Routine, RoutineKind, Sequence, Trigger, TypeKind, UserType};
+    let mut orders = orders();
+    orders.triggers = vec![Trigger {
+        name: "touch".into(),
+        definition: "CREATE TRIGGER touch BEFORE UPDATE ON public.orders FOR EACH ROW EXECUTE FUNCTION touch()".into(),
+        disabled: true,
+    }];
+    let daily = Table {
+        name: "daily".into(),
+        kind: TableKind::MaterializedView,
+        ..Table::default()
+    };
+    let mut c = Catalogs::new();
+    c.catalogs.insert(
+        DbKey::new("c1", "app"),
+        Catalog {
+            schema_names: vec!["public".into()],
+            schemas: Arc::new(vec![Schema {
+                name: "public".into(),
+                tables: vec![orders, view(), daily],
+                routines: vec![
+                    Routine {
+                        name: "add".into(),
+                        kind: RoutineKind::Function,
+                        args: "a integer, b integer".into(),
+                        result: Some("integer".into()),
+                        language: "sql".into(),
+                    },
+                    Routine {
+                        name: "add".into(),
+                        kind: RoutineKind::Function,
+                        args: "a text".into(),
+                        result: Some("text".into()),
+                        language: "sql".into(),
+                    },
+                    Routine {
+                        name: "archive".into(),
+                        kind: RoutineKind::Procedure,
+                        args: String::new(),
+                        result: None,
+                        language: "plpgsql".into(),
+                    },
+                ],
+                sequences: vec![Sequence {
+                    name: "orders_id_seq".into(),
+                    ty: "bigint".into(),
+                    owned_by: Some("orders.id".into()),
+                }],
+                types: vec![
+                    UserType {
+                        name: "mood".into(),
+                        kind: TypeKind::Enum,
+                        labels: vec!["sad".into(), "happy".into()],
+                        ..UserType::default()
+                    },
+                    UserType {
+                        name: "percent".into(),
+                        kind: TypeKind::Domain,
+                        base_type: Some("numeric(5,2)".into()),
+                        ..UserType::default()
+                    },
+                    UserType {
+                        name: "pair".into(),
+                        kind: TypeKind::Composite,
+                        attributes: vec![col("x", "integer", true, false)],
+                        ..UserType::default()
+                    },
+                ],
+            }]),
+            extensions: Arc::new(vec![Extension {
+                name: "pgcrypto".into(),
+                version: "1.3".into(),
+                schema: "public".into(),
+            }]),
+            names_loaded: true,
+            loaded: true,
+            ..Catalog::default()
+        },
+    );
+    c
+}
+
+#[test]
+fn functions_sequences_types_triggers_and_extensions_get_folders() {
+    let conns = [conn("c1", connected(&["app"]))];
+    let s = "c1/app/public";
+    let mut prefs = prefs_expanded(&["c1", "c1/app", s]);
+    let nodes = tree(&conns, &prefs, &objects_catalogs());
+    // Each kind its folder, DataGrip's order, then the database's extensions.
+    assert_eq!(
+        ids(&nodes),
+        [
+            "c1",
+            "c1/app",
+            s,
+            "c1/app/public/#table",
+            "c1/app/public/#view",
+            "c1/app/public/#materialized view",
+            "c1/app/public/#function",
+            "c1/app/public/#procedure",
+            "c1/app/public/#sequence",
+            "c1/app/public/#type",
+            "c1/app/#extensions",
+        ]
+    );
+    let by_id = |nodes: &[Node], id: &str| nodes.iter().find(|n| n.id == id).unwrap().clone();
+    assert_eq!(by_id(&nodes, s).meta, Meta::Text("10".into()));
+    assert_eq!(
+        by_id(&nodes, "c1/app/public/#materialized view").label,
+        "materialized views"
+    );
+    let functions = by_id(&nodes, "c1/app/public/#function");
+    assert_eq!(
+        (functions.label.as_str(), &functions.meta),
+        ("functions", &Meta::Text("2".into()))
+    );
+    assert_eq!(by_id(&nodes, "c1/app/#extensions").depth, 2);
+
+    for id in [
+        "c1/app/public/#materialized view",
+        "c1/app/public/#function",
+        "c1/app/public/#procedure",
+        "c1/app/public/#sequence",
+        "c1/app/public/#type",
+        "c1/app/public/#type/mood",
+        "c1/app/public/#type/pair",
+        "c1/app/public/#table",
+        "c1/app/public/#table/orders",
+        "c1/app/public/#table/orders/#triggers",
+        "c1/app/#extensions",
+    ] {
+        prefs.set_expanded(id, true);
+    }
+    let nodes = tree(&conns, &prefs, &objects_catalogs());
+    let all = ids(&nodes);
+    let after = |id: &str| -> Vec<&str> {
+        let i = all.iter().position(|x| *x == id).unwrap();
+        all[i + 1..]
+            .iter()
+            .take_while(|x| x.starts_with(&format!("{id}/")))
+            .copied()
+            .collect()
+    };
+    // Overloads apart, by signature.
+    assert_eq!(
+        after("c1/app/public/#function"),
+        [
+            "c1/app/public/#function/add(a integer, b integer)",
+            "c1/app/public/#function/add(a text)",
+        ]
+    );
+    let add = by_id(&nodes, "c1/app/public/#function/add(a text)");
+    assert_eq!(add.meta, Meta::Detail("→ text".into()));
+    assert_eq!(add.depth, 4);
+    assert!(add.mono && !add.expandable && add.opens());
+    let NodeKind::Object { key, object, kind } = &add.kind else {
+        panic!("{:?}", add.kind)
+    };
+    assert_eq!(key, &DbKey::new("c1", "app"));
+    assert_eq!(
+        object,
+        &DbObject::Routine {
+            schema: "public".into(),
+            name: "add".into(),
+            args: "a text".into()
+        }
+    );
+    assert_eq!(*kind, ObjectKind::Routine(RoutineKind::Function));
+    assert_eq!(
+        after("c1/app/public/#procedure"),
+        ["c1/app/public/#procedure/archive()"]
+    );
+    assert_eq!(
+        by_id(&nodes, "c1/app/public/#procedure/archive()").meta,
+        Meta::None
+    );
+    assert_eq!(
+        by_id(&nodes, "c1/app/public/#sequence/orders_id_seq").meta,
+        Meta::Detail("bigint · orders.id".into())
+    );
+    // Materialized views are tables in the tree: they open like views.
+    let daily = by_id(&nodes, "c1/app/public/#materialized view/daily");
+    assert!(matches!(
+        daily.kind,
+        NodeKind::Table {
+            kind: TableKind::MaterializedView,
+            ..
+        }
+    ));
+    // Enums show their labels, composite types their attributes; domains
+    // their base type.
+    assert_eq!(
+        after("c1/app/public/#type"),
+        [
+            "c1/app/public/#type/mood",
+            "c1/app/public/#type/mood/sad",
+            "c1/app/public/#type/mood/happy",
+            "c1/app/public/#type/percent",
+            "c1/app/public/#type/pair",
+            "c1/app/public/#type/pair/x",
+        ]
+    );
+    assert!(matches!(
+        by_id(&nodes, "c1/app/public/#type/mood/sad").kind,
+        NodeKind::EnumLabel { .. }
+    ));
+    assert_eq!(
+        by_id(&nodes, "c1/app/public/#type/pair/x").meta,
+        Meta::Column {
+            ty: "integer".into(),
+            not_null: false
+        }
+    );
+    let percent = by_id(&nodes, "c1/app/public/#type/percent");
+    assert_eq!(percent.meta, Meta::Detail("domain numeric(5,2)".into()));
+    assert!(!percent.expandable);
+    assert!(by_id(&nodes, "c1/app/public/#type/mood").expandable);
+    // Triggers under their table, after its other folders.
+    assert_eq!(
+        after("c1/app/public/#table/orders").last().copied(),
+        Some("c1/app/public/#table/orders/#triggers/touch")
+    );
+    let touch = by_id(&nodes, "c1/app/public/#table/orders/#triggers/touch");
+    assert_eq!(touch.meta, Meta::Detail("BEFORE UPDATE".into()));
+    assert_eq!(touch.depth, 6);
+    assert!(matches!(
+        touch.kind,
+        NodeKind::Object {
+            kind: ObjectKind::Trigger { disabled: true },
+            ..
+        }
+    ));
+    let ext = by_id(&nodes, "c1/app/#extensions/pgcrypto");
+    assert_eq!((ext.depth, &ext.meta), (3, &Meta::Text("1.3".into())));
+
+    // ↵ on an object opens it (its DDL).
+    assert_eq!(
+        nav(
+            &nodes,
+            Some("c1/app/#extensions/pgcrypto"),
+            NavKey::Enter,
+            |_| false
+        ),
+        Nav::Open("c1/app/#extensions/pgcrypto".into())
+    );
+}
+
+#[test]
+fn hiding_views_hides_materialized_views_too() {
+    let conns = [conn("c1", connected(&["app"]))];
+    let mut prefs = prefs_expanded(&["c1", "c1/app", "c1/app/public"]);
+    prefs.sidebar_views = false;
+    let nodes = tree(&conns, &prefs, &objects_catalogs());
+    assert!(
+        !ids(&nodes)
+            .iter()
+            .any(|id| id.ends_with("#view") || id.ends_with("#materialized view"))
     );
 }

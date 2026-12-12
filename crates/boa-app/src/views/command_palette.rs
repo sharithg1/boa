@@ -12,7 +12,6 @@
 //! view emits [`PaletteEvent::Dismissed`] when it should close.
 
 use boa_core::grid::format::{FuzzyHit, ago, compact_count, fuzzy, highlight_runs, tile_hue};
-use boa_core::model::TableKind;
 use boa_core::state::prefs::apply_order;
 use boa_core::state::session::table_key;
 use gpui::prelude::*;
@@ -279,7 +278,7 @@ pub fn palette_items(cx: &App) -> Vec<PaletteItem> {
                         database: database.clone(),
                         schema: schema.name.clone(),
                         table: t.name.clone(),
-                        view: t.kind == TableKind::View,
+                        view: t.kind.is_view(),
                         rows: t.rows,
                     });
                 }
@@ -1136,7 +1135,7 @@ mod tests {
 mod window_tests {
     use std::sync::Arc;
 
-    use boa_core::model::{Schema, Table};
+    use boa_core::model::{Schema, Table, TableKind};
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
@@ -1172,6 +1171,7 @@ mod window_tests {
                                 table("order_totals", TableKind::View, 0),
                                 table("products", TableKind::Table, 42),
                             ],
+                            ..Schema::default()
                         }]),
                         names_loaded: true,
                         loaded: true,

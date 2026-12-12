@@ -14,6 +14,10 @@ New shows it again).
 
 ## Unreleased
 
+### New
+
+- The Database Explorer shows more of a PostgreSQL database: materialized views in their own folder, functions and procedures (with their signatures), sequences, types (enums with their labels, domains and composite types), each table's triggers and the database's extensions. Double-click one, or use Show DDL from its menu, to see its definition in a new console.
+
 ### Fixed
 
 - Scrolling a table sideways past its last column no longer pulls the column headers away from the data.

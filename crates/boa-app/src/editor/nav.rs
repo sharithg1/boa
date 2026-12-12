@@ -7,8 +7,11 @@
 //!   revealing it in the Database Explorer and opening the table. ⌘-hover
 //!   underlines what ⌘-click would follow (gpui-component's definition
 //!   provider).
-//! - **Hover**: a column shows its type (and constraints) and its table, a
-//!   table its kind and size ([`describe`]); a warning shows its message.
+//! - **Hover**: resting the mouse on a name shows a card: a column's type
+//!   (and constraints) and its table, a table's kind and size
+//!   ([`describe`]), or a warning's message. Boa draws the card itself, in
+//!   the editor's font (gpui-component's hover popover is small text); the
+//!   hover provider only says what is under the mouse.
 //! - **Unresolved names**: tables and columns the loaded catalog doesn't
 //!   have get a warning squiggle (a text decoration) and their message on
 //!   hover, a moment after typing stops. Only where the
@@ -29,19 +32,36 @@ use boa_core::sql::{
     usages_at,
 };
 use gpui::{
-    App, Context, Focusable as _, HighlightStyle, Task, UnderlineStyle, WeakEntity, Window, px,
+    App, Context, Focusable as _, HighlightStyle, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _, Task, UnderlineStyle, WeakEntity, Window, px,
 };
 use gpui_component::input::{
     DefinitionProvider, HoverProvider, RangeDecoration, RangeDecorationCollection,
     RangeDecorationStyle, Rope, RopeExt as _, ShowDocumentHandler, TextDecoration,
     TextDecorationCollection,
 };
+use gpui_component::text::{TextView, TextViewStyle};
 
 use super::{SqlEditor, SqlEditorEvent};
-use crate::theme::Palette;
+use crate::theme::{self, ActivePalette as _, Palette};
 
 /// How long after the last edit the warnings are recomputed.
 pub const WARN_DELAY: Duration = Duration::from_millis(300);
+
+/// How long the mouse rests on a name before its card shows, after the
+/// editor's own 150 ms.
+pub const HOVER_DELAY: Duration = Duration::from_millis(450);
+
+/// The card shown for the name under the mouse.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct HoverCard {
+    /// The name's byte range (the card sits above it).
+    range: Range<usize>,
+    /// Markdown.
+    text: SharedString,
+    /// The selection when it showed: a caret move hides it.
+    selection: Range<usize>,
+}
 
 /// The `target_uri` of a ⌘-click on a catalog object (handled by
 /// [`show_document`]); local targets jump within the text.
@@ -55,23 +75,21 @@ pub(super) struct Nav {
     /// What the usages were computed for (text, caret).
     usages_for: Option<(gpui::SharedString, usize)>,
     usage_ranges: Vec<Range<usize>>,
-    /// The warnings shown (byte ranges, messages), also read by the hover
-    /// provider; emptied by an edit until they are recomputed.
-    problems: SharedProblems,
+    /// The warnings shown (byte ranges, messages); emptied by an edit until
+    /// they are recomputed.
+    problems: Vec<(Range<usize>, String)>,
     squiggles: Option<TextDecorationCollection>,
     warn_task: Option<Task<()>>,
     /// The catalog object the last ⌘-hover resolved to (⌘-click opens it).
     hovered: Rc<RefCell<Option<Target>>>,
+    card: Option<HoverCard>,
 }
 
-/// The warnings (byte range, message), shared with the hover provider.
-type SharedProblems = Rc<RefCell<Vec<(Range<usize>, String)>>>;
-
-/// The hover card: a warning's message, else what the name under the mouse
-/// is (a column's type, a table's size).
+/// Where the mouse rests (the editor asks after 150 ms still): hides a card
+/// the mouse has left, and shows the one under it [`HOVER_DELAY`] later.
+/// Answers nothing itself, so gpui-component's popover never shows.
 struct Hover {
     editor: WeakEntity<SqlEditor>,
-    problems: SharedProblems,
 }
 
 impl HoverProvider for Hover {
@@ -82,26 +100,36 @@ impl HoverProvider for Hover {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<anyhow::Result<Option<lsp_types::Hover>>> {
-        let warning = self
-            .problems
-            .borrow()
-            .iter()
-            .find(|(r, _)| r.start <= offset && offset < r.end)
-            .map(|(r, message)| (r.clone(), message.clone()));
-        // As in `Provider`: only the SqlEditor's own fields are read.
-        let card = warning.or_else(|| {
-            let editor = self.editor.upgrade()?;
-            let editor = editor.read(cx);
-            let def = editor.definition_in(&text.to_string(), offset)?;
-            Some((def.origin, describe(&def.target, &editor.schemas)?))
+        let Some(editor) = self.editor.upgrade() else {
+            return Task::ready(Ok(None));
+        };
+        // Only the SqlEditor's own state is touched (the editor state may be
+        // mid-update).
+        editor.update(cx, |e, cx| {
+            if e.nav
+                .card
+                .as_ref()
+                .is_some_and(|c| !c.range.contains(&offset))
+            {
+                e.set_hover_card(None, cx);
+            }
         });
-        Task::ready(Ok(card.map(|(range, value)| lsp_types::Hover {
-            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
-                kind: lsp_types::MarkupKind::Markdown,
-                value,
-            }),
-            range: Some(lsp_range(text, range)),
-        })))
+        let sql = text.to_string();
+        let editor = self.editor.clone();
+        let timer = cx.background_executor().timer(HOVER_DELAY);
+        cx.spawn(async move |cx| {
+            timer.await;
+            editor
+                .update(cx, |e, cx| {
+                    // Typing since doesn't move the mouse: a stale offset.
+                    if e.state.read(cx).value() == sql.as_str() {
+                        let card = e.hover_card_in(&sql, offset);
+                        e.set_hover_card(card, cx);
+                    }
+                })
+                .ok();
+            Ok(None)
+        })
     }
 }
 
@@ -189,7 +217,6 @@ impl SqlEditor {
     pub(super) fn install_nav(&mut self, cx: &mut Context<Self>) {
         let editor = cx.entity().downgrade();
         let hovered = self.nav.hovered.clone();
-        let problems = self.nav.problems.clone();
         let (usages, squiggles) = self.state.update(cx, |state, cx| {
             let lsp = state.lsp_mut();
             lsp.definition_provider = Some(Rc::new(Provider {
@@ -198,7 +225,6 @@ impl SqlEditor {
             }));
             lsp.hover_provider = Some(Rc::new(Hover {
                 editor: editor.clone(),
-                problems,
             }));
             lsp.show_document = Some(show_document(editor, hovered));
             (
@@ -302,14 +328,103 @@ impl SqlEditor {
 
     /// The warnings shown: (byte range, message).
     pub fn problems(&self) -> Vec<(Range<usize>, String)> {
-        self.nav.problems.borrow().clone()
+        self.nav.problems.clone()
     }
 
     /// The text changed: the warnings' ranges are stale until recomputed
     /// (the squiggles move with the text meanwhile).
     pub(super) fn warnings_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.nav.problems.borrow_mut().clear();
+        self.nav.problems.clear();
         self.schedule_warnings(window, cx);
+    }
+
+    /// The card for byte `offset` of `sql`: a warning's message, else what
+    /// the name there is.
+    fn hover_card_in(&self, sql: &str, offset: usize) -> Option<HoverCard> {
+        let warning = self
+            .nav
+            .problems
+            .iter()
+            .find(|(r, _)| r.contains(&offset))
+            .map(|(r, message)| (r.clone(), message.clone()));
+        let (range, text) = warning.or_else(|| {
+            let def = self.definition_in(sql, offset)?;
+            Some((def.origin, describe(&def.target, &self.schemas)?))
+        })?;
+        Some(HoverCard {
+            range,
+            text: text.into(),
+            selection: 0..0,
+        })
+    }
+
+    pub(super) fn set_hover_card(&mut self, card: Option<HoverCard>, cx: &mut Context<Self>) {
+        // Hiding doesn't read the editor state: the hover provider hides
+        // while that state is being updated.
+        let card = card.map(|c| HoverCard {
+            selection: self.state.read(cx).selected_range(),
+            ..c
+        });
+        if self.nav.card != card {
+            self.nav.card = card;
+            cx.notify();
+        }
+    }
+
+    /// The editor state changed: a caret move hides the card.
+    pub(super) fn hover_card_selection(
+        &mut self,
+        selection: &Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .nav
+            .card
+            .as_ref()
+            .is_some_and(|c| &c.selection != selection)
+        {
+            self.set_hover_card(None, cx);
+        }
+    }
+
+    /// The hover card's text (markdown), if one shows.
+    pub fn hover_card(&self) -> Option<&str> {
+        self.nav.card.as_ref().map(|c| c.text.as_ref())
+    }
+
+    /// The card, above its name (below when there's no room), in the
+    /// editor's font.
+    pub(super) fn render_hover_card(&self, cx: &App) -> Option<gpui::AnyElement> {
+        let card = self.nav.card.as_ref()?;
+        let anchor = self.state.read(cx).range_to_bounds(&card.range)?;
+        let p = cx.palette();
+        let text = TextView::markdown("sql-hover-card", card.text.clone())
+            .style(TextViewStyle::default().paragraph_gap(gpui::rems(0.25)));
+        Some(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(gpui::Anchor::BottomLeft)
+                    .position(gpui::point(anchor.left(), anchor.top() - px(4.)))
+                    .child(
+                        gpui::div()
+                            .max_w(px(560.))
+                            .px_2()
+                            .py_1p5()
+                            .rounded(theme::radius::MD)
+                            .border_1()
+                            .border_color(p.border)
+                            .bg(p.popover)
+                            .shadow_lg()
+                            .font_family(theme::MONO_FONT)
+                            .text_size(theme::text::SM)
+                            .line_height(theme::text::SM_LINE)
+                            .text_color(p.body)
+                            .child(text),
+                    ),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
     }
 
     /// The highlighted usages of the name under the caret.
@@ -337,7 +452,7 @@ impl SqlEditor {
                 .map(|p| (p.range, p.message))
                 .collect()
         };
-        *self.nav.problems.borrow_mut() = problems;
+        self.nav.problems = problems;
         self.paint_squiggles(cx);
     }
 
@@ -356,7 +471,6 @@ impl SqlEditor {
         squiggles.set(
             self.nav
                 .problems
-                .borrow()
                 .iter()
                 .map(|(range, _)| TextDecoration::new(range.clone(), style))
                 .collect(),
@@ -419,7 +533,7 @@ impl SqlEditor {
     /// A new colour theme: repaints the usages and the squiggles.
     pub(super) fn repaint_nav(&self, cx: &mut App) {
         self.paint_usages(&self.nav.usage_ranges, cx);
-        if !self.nav.problems.borrow().is_empty() {
+        if !self.nav.problems.is_empty() {
             self.paint_squiggles(cx);
         }
     }

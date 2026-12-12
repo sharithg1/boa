@@ -59,7 +59,8 @@ use boa_core::sql::{
 use gpui::{
     Action, App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, ScrollHandle, SharedString, Styled as _, Subscription, Window, actions, div, px,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, actions, div, px,
 };
 use gpui_component::input::{
     self, Editor, EditorState, GutterStyle, IndentInline, InputEditsEvent, InputEvent, TabSize,
@@ -828,6 +829,7 @@ impl SqlEditor {
         cx: &mut Context<Self>,
     ) {
         cx.emit(SqlEditorEvent::Changed);
+        self.set_hover_card(None, cx);
         if self.find_open() {
             self.refresh_find(false, cx);
         }
@@ -872,6 +874,7 @@ impl SqlEditor {
                 state.value(),
             )
         };
+        self.hover_card_selection(&selection, cx);
         if let Some(armed) = &self.armed
             && (!selection.is_empty() || selection.start != armed.at)
         {
@@ -1231,9 +1234,16 @@ impl SqlEditor {
                     None => menu.separator(),
                 })
         };
+        let hover_card = self.render_hover_card(cx);
         div()
             .id("sql-editor-pane")
             .key_context(context.as_str())
+            // The hover card goes when the mouse leaves the editor.
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered {
+                    this.set_hover_card(None, cx);
+                }
+            }))
             .on_action(cx.listener(Self::accept_completion_or_indent))
             .on_action(cx.listener(Self::trigger_completion))
             .on_action(cx.listener(Self::run_or_arm_action))
@@ -1292,6 +1302,7 @@ impl SqlEditor {
             .child(gutter_divider(self.state.clone(), p.editor_divider))
             .children(frame)
             .children(overlays)
+            .children(hover_card)
             .context_menu(menu)
     }
 }

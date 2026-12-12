@@ -142,6 +142,11 @@ pub(super) struct Tok<'a> {
 }
 
 pub(super) fn lex(sql: &str) -> Vec<Tok<'_>> {
+    lex_in(sql, Dialect::Postgres)
+}
+
+/// [`lex`] in `dialect`: Snowflake's `//` comments and `\'` escapes.
+pub(super) fn lex_in(sql: &str, dialect: Dialect) -> Vec<Tok<'_>> {
     let b = sql.as_bytes();
     let n = b.len();
     let at = |k: usize| b.get(k).copied().unwrap_or(0);
@@ -164,7 +169,7 @@ pub(super) fn lex(sql: &str) -> Vec<Tok<'_>> {
             i += ch.len_utf8();
             continue;
         }
-        if c == b'-' && next == b'-' {
+        if (c == b'-' && next == b'-') || (c == b'/' && next == b'/' && dialect.slash_comments()) {
             let j = b[i..].iter().position(|&x| x == b'\n').map_or(n, |p| i + p);
             add(&mut out, TokType::Comment, i, j, true);
             i = j;
@@ -181,7 +186,9 @@ pub(super) fn lex(sql: &str) -> Vec<Tok<'_>> {
             let mut j = if c == b'\'' { i + 1 } else { i + 2 };
             let mut closed = false;
             while j < n {
-                if b[j] == b'\'' {
+                if b[j] == b'\\' && dialect.backslash_strings() {
+                    j += 2;
+                } else if b[j] == b'\'' {
                     if at(j + 1) == b'\'' {
                         j += 2;
                     } else {
@@ -639,7 +646,13 @@ fn opens_tables(stmt: &[Tok<'_>], parens: &[Option<usize>], k: usize) -> bool {
     }
     match parens[k] {
         None => true,
-        Some(p) => is_word(stmt.get(p + 1), &["select", "with", "values"]),
+        // A subquery, or a data-modifying CTE body.
+        Some(p) => is_word(
+            stmt.get(p + 1),
+            &[
+                "select", "with", "values", "update", "insert", "delete", "merge",
+            ],
+        ),
     }
 }
 
@@ -1531,6 +1544,20 @@ mod tests {
         want.iter().all(|w| v.iter().any(|x| x == w))
     }
     const NONE: [&str; 0] = [];
+
+    #[test]
+    fn a_data_modifying_ctes_tables_are_in_scope() {
+        assert!(has(
+            &labels(
+                "with changed as (update orders o set total = o.| returning *) select * from changed"
+            ),
+            &["total"]
+        ));
+        assert!(has(
+            &labels("with gone as (delete from orders o where o.| returning *) select 1"),
+            &["total"]
+        ));
+    }
 
     #[test]
     fn offers_statement_keywords_at_the_start() {

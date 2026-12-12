@@ -28,7 +28,7 @@ use std::ops::Range;
 
 use super::complete::{
     Catalog, Cte, Ref, Tok, TokType, enclosing_parens, get, is_name, is_name_or_word, is_punct,
-    is_word, lex, scope,
+    is_word, lex_in, scope,
 };
 use super::dialect::Dialect;
 use crate::model::{Schema, Table, TableKind};
@@ -201,6 +201,12 @@ fn has_column(t: &Table, name: &str) -> bool {
     t.columns.iter().any(|c| c.name.to_lowercase() == name)
 }
 
+/// The type of `CAST(x AS type)` starts at token `k`.
+fn is_cast_type(toks: &[Tok<'_>], parens: &[Option<usize>], k: usize) -> bool {
+    is_word(get(toks, k as isize - 1), &["as"])
+        && parens[k].is_some_and(|p| is_word(get(toks, p as isize - 1), &["cast", "try_cast"]))
+}
+
 /// One statement, analysed.
 struct Stmt<'a, 's> {
     /// Its tokens, comments dropped.
@@ -209,6 +215,8 @@ struct Stmt<'a, 's> {
     ctes: Vec<Cte>,
     /// `expr AS name` output columns: the name tokens.
     outputs: Vec<usize>,
+    /// Each token's innermost enclosing `(` (None: top level).
+    parens: Vec<Option<usize>>,
 }
 
 impl<'a, 's> Stmt<'a, 's> {
@@ -220,10 +228,7 @@ impl<'a, 's> Stmt<'a, 's> {
                 is_word(toks.get(k - 1), &["as"])
                     && is_name(toks.get(k))
                     && !refs.iter().any(|r| r.alias_tok == Some(k))
-                    // CAST(x AS type)
-                    && !parens[k].is_some_and(|p| {
-                        is_word(get(&toks, p as isize - 1), &["cast", "try_cast"])
-                    })
+                    && !is_cast_type(&toks, &parens, k)
             })
             .collect();
         Self {
@@ -231,7 +236,71 @@ impl<'a, 's> Stmt<'a, 's> {
             refs,
             ctes,
             outputs,
+            parens,
         }
+    }
+
+    /// How many query levels out from token `k` a reference made at the
+    /// scope `scope` (the `(` around it) is: 0 in `k`'s own parentheses,
+    /// 1 in the ones around those… None when `k` can't see it (another
+    /// subquery's, or a CTE body's).
+    fn reach(&self, k: usize, scope: Option<usize>) -> Option<usize> {
+        let mut at = self.parens[k];
+        let mut n = 0;
+        loop {
+            if at == scope {
+                return Some(n);
+            }
+            at = self.parens[at?];
+            n += 1;
+        }
+    }
+
+    /// The statement's reference matching `pred` that token `k` sees: the
+    /// one of the innermost query around `k` (an inner alias shadows an
+    /// outer one).
+    fn visible(&self, k: usize, pred: impl Fn(&Ref<'s>) -> bool) -> Option<&Ref<'s>> {
+        self.refs
+            .iter()
+            .filter(|r| pred(r))
+            .filter_map(|r| Some((self.reach(k, self.parens[*r.parts.first()?])?, r)))
+            .min_by_key(|(n, _)| *n)
+            .map(|(_, r)| r)
+    }
+
+    /// Whether the bare name at `k` may be the output column `o`: in the
+    /// ORDER BY, GROUP BY, HAVING or QUALIFY of the same query (not in the
+    /// expression that defines it, nor WHERE).
+    fn sees_output(&self, k: usize, o: usize) -> bool {
+        if self.parens[k] != self.parens[o] || k <= o {
+            return false;
+        }
+        const CLAUSES: &[&str] = &[
+            "select",
+            "from",
+            "where",
+            "group",
+            "having",
+            "order",
+            "qualify",
+            "window",
+            "limit",
+            "offset",
+            "returning",
+            "set",
+            "values",
+            "on",
+            "join",
+        ];
+        (o..k)
+            .rev()
+            .find(|&i| self.parens[i] == self.parens[k] && is_word(self.toks.get(i), CLAUSES))
+            .is_some_and(|i| {
+                matches!(
+                    self.toks[i].name.as_ref(),
+                    "group" | "having" | "order" | "qualify"
+                )
+            })
     }
 
     fn name(&self, k: usize) -> &str {
@@ -265,10 +334,11 @@ impl<'a, 's> Stmt<'a, 's> {
 
     /// What a qualifier (`o` of `o.id`, `public.orders` of
     /// `public.orders.id`) stands for.
-    fn qualifier(&self, parts: &[&str]) -> Option<Qual<'s>> {
+    /// `k`: the token the qualifier is used at (aliases are scoped).
+    fn qualifier(&self, parts: &[&str], k: usize) -> Option<Qual<'s>> {
         match parts {
             [q] => {
-                if let Some(r) = self.refs.iter().find(|r| r.alias.as_deref() == Some(q)) {
+                if let Some(r) = self.visible(k, |r| r.alias.as_deref() == Some(q)) {
                     return Some(Qual::Alias {
                         tok: r.alias_tok?,
                         table: table_of(r),
@@ -278,14 +348,11 @@ impl<'a, 's> Stmt<'a, 's> {
                 if let Some(c) = self.cte(q) {
                     return Some(Qual::Cte(c.tok));
                 }
-                let r = self
-                    .refs
-                    .iter()
-                    .find(|r| r.alias.is_none() && r.name == *q && !r.cte)?;
+                let r = self.visible(k, |r| r.alias.is_none() && r.name == *q && !r.cte)?;
                 table_of(r).map(|(s, t)| Qual::Table(s, t))
             }
             [s, q] => {
-                let r = self.refs.iter().find(|r| {
+                let r = self.visible(k, |r| {
                     r.alias.is_none()
                         && r.name == *q
                         && r.schema.is_some_and(|x| x.to_lowercase() == *s)
@@ -331,8 +398,11 @@ impl<'a, 's> Stmt<'a, 's> {
             }
         }
         let (a, b) = self.chain(k);
-        // A function call, a type after `::`.
-        if is_punct(self.toks.get(b + 1), "(") || is_punct(get(&self.toks, a as isize - 1), ":") {
+        // A function call, a type after `::` or in CAST(x AS type).
+        if is_punct(self.toks.get(b + 1), "(")
+            || is_punct(get(&self.toks, a as isize - 1), ":")
+            || is_cast_type(&self.toks, &self.parens, a)
+        {
             return None;
         }
         let parts: Vec<&str> = (a..=b).step_by(2).map(|i| self.name(i)).collect();
@@ -342,31 +412,33 @@ impl<'a, 's> Stmt<'a, 's> {
             if !is_name(Some(t)) {
                 return None;
             }
-            return self.bare(parts[0]);
+            return self.bare(parts[0], k);
         }
         if i == last {
             let column = parts[last];
-            return match self.qualifier(&parts[..last])? {
+            return match self.qualifier(&parts[..last], k)? {
                 Qual::Alias {
                     table: Some((s, tbl)),
                     ..
                 }
                 | Qual::Table(s, tbl) => column_target(s, tbl, column),
+                // A CTE's column: Go to Declaration goes to the CTE, but it
+                // isn't the CTE (its usages, its rename).
                 Qual::Alias { cte: Some(c), .. } | Qual::Cte(c) => {
-                    Some(self.local(LocalKind::Cte, c))
+                    (!declarations).then(|| self.local(LocalKind::Cte, c))
                 }
                 Qual::Alias { .. } => None,
             };
         }
         if i + 1 == last {
-            return match self.qualifier(&parts[..=i])? {
+            return match self.qualifier(&parts[..=i], k)? {
                 Qual::Alias { tok, .. } => Some(self.local(LocalKind::Alias, tok)),
                 Qual::Cte(c) => Some(self.local(LocalKind::Cte, c)),
                 Qual::Table(s, tbl) => Some(table_target(s, tbl)),
             };
         }
         // The schema of schema.table.column.
-        let q = self.qualifier(&parts[i..=i + 1])?;
+        let q = self.qualifier(&parts[i..=i + 1], k)?;
         match q {
             Qual::Table(s, _) => Some(Target::Schema {
                 schema: s.to_owned(),
@@ -382,29 +454,36 @@ impl<'a, 's> Stmt<'a, 's> {
         table_of(r).map(|(s, t)| table_target(s, t))
     }
 
-    /// A bare name in an expression: an alias, a CTE, an output column, a
-    /// table named in FROM (a whole-row reference), else a column of one of
-    /// the statement's tables.
-    fn bare(&self, name: &str) -> Option<Target> {
-        if let Some(r) = self.refs.iter().find(|r| r.alias.as_deref() == Some(name)) {
+    /// The bare name at `k` in an expression: an alias, a CTE, an output
+    /// column (where SQL allows one), a table named in FROM (a whole-row
+    /// reference), else a column of one of the tables `k` sees, innermost
+    /// query first.
+    fn bare(&self, name: &str, k: usize) -> Option<Target> {
+        if let Some(r) = self.visible(k, |r| r.alias.as_deref() == Some(name)) {
             return Some(self.local(LocalKind::Alias, r.alias_tok?));
         }
         if let Some(c) = self.cte(name) {
             return Some(self.local(LocalKind::Cte, c.tok));
         }
-        if let Some(&o) = self.outputs.iter().find(|&&o| self.name(o) == name) {
+        if let Some(&o) = self
+            .outputs
+            .iter()
+            .find(|&&o| self.name(o) == name && self.sees_output(k, o))
+        {
             return Some(self.local(LocalKind::Output, o));
         }
-        if let Some(r) = self
-            .refs
-            .iter()
-            .find(|r| r.alias.is_none() && r.name == name && !r.cte)
-        {
+        if let Some(r) = self.visible(k, |r| r.alias.is_none() && r.name == name && !r.cte) {
             return self.ref_target(r);
         }
-        self.refs
+        let mut tables: Vec<_> = self
+            .refs
             .iter()
-            .filter_map(table_of)
+            .filter_map(|r| Some((self.reach(k, self.parens[*r.parts.first()?])?, r)))
+            .collect();
+        tables.sort_by_key(|(n, _)| *n);
+        tables
+            .into_iter()
+            .filter_map(|(_, r)| table_of(r))
             .find_map(|(s, t)| column_target(s, t, name))
     }
 }
@@ -499,7 +578,7 @@ pub fn definition_at(
     opts: &ResolveOptions,
 ) -> Option<Definition> {
     let cat = catalog(schemas, opts);
-    let toks = lex(sql);
+    let toks = lex_in(sql, opts.dialect);
     let (stmt, k) = at(&toks, pos, &cat)?;
     let target = stmt.target(k, false)?;
     Some(Definition {
@@ -591,7 +670,7 @@ pub fn usages_at(
     opts: &ResolveOptions,
 ) -> Vec<Range<usize>> {
     let cat = catalog(schemas, opts);
-    let toks = lex(sql);
+    let toks = lex_in(sql, opts.dialect);
     let Some((stmt, k)) = at(&toks, pos, &cat) else {
         return Vec::new();
     };
@@ -614,7 +693,7 @@ pub fn rename_ranges(
     opts: &ResolveOptions,
 ) -> Option<Vec<Range<usize>>> {
     let cat = catalog(schemas, opts);
-    let toks = lex(sql);
+    let toks = lex_in(sql, opts.dialect);
     let (stmt, k) = at(&toks, pos, &cat)?;
     let target @ Target::Local { .. } = stmt.target(k, true)? else {
         return None;
@@ -731,7 +810,7 @@ pub fn unresolved(sql: &str, schemas: &[Schema], opts: &ResolveOptions) -> Vec<P
         return Vec::new();
     }
     let cat = catalog(schemas, opts);
-    let toks = lex(sql);
+    let toks = lex_in(sql, opts.dialect);
     let all = without_comments(&toks);
     let made = script_tables(&all);
     let loaded: HashSet<String> = schemas.iter().map(|s| s.name.to_lowercase()).collect();
@@ -871,7 +950,7 @@ impl Checker<'_, '_, '_> {
             }
             let parts: Vec<&str> = (a..b).step_by(2).map(|i| self.stmt.name(i)).collect();
             let column = self.stmt.name(k);
-            let (schema, t) = match self.stmt.qualifier(&parts) {
+            let (schema, t) = match self.stmt.qualifier(&parts, k) {
                 Some(Qual::Alias { table: Some(t), .. }) => t,
                 Some(Qual::Table(s, t)) => (s, t),
                 _ => continue,

@@ -39,7 +39,7 @@ pub use guard::{
     read_only_escape, snowflake_opens_tx, snowflake_write,
 };
 pub use resolve::{
-    Definition, LocalKind, Problem, ResolveOptions, Target, definition_at, rename_ranges,
+    Definition, LocalKind, Problem, ResolveOptions, Target, definition_at, describe, rename_ranges,
     unresolved, usages_at,
 };
 pub use statements::{

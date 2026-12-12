@@ -814,6 +814,20 @@ fn find_works_in_a_redis_console(cx: &mut TestAppContext) {
 
 const NAV_SQL: &str = "select o.total, c.name from orders o join customers c on c.id = o.customer_id where o.totl > 0;\nselect * from nowhere;\n";
 
+/// What the hover card says at byte `at` (the editor's hover provider).
+fn hover_at(f: &Fixture, at: usize, cx: &mut VisualTestContext) -> Option<String> {
+    let state = f.state(cx);
+    let hover = cx.update(|window, cx| {
+        let provider = state.update(cx, |s, _| s.lsp_mut().hover_provider.clone().unwrap());
+        let rope = state.read(cx).text().clone();
+        provider.hover(&rope, at, window, cx)
+    });
+    match futures::executor::block_on(hover).unwrap()?.contents {
+        lsp_types::HoverContents::Markup(m) => Some(m.value),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Records the editor's [`SqlEditorEvent::Reveal`]s.
 fn reveals(f: &Fixture, cx: &mut VisualTestContext) -> (Rc<RefCell<Vec<Target>>>, Subscription) {
     let seen: Rc<RefCell<Vec<Target>>> = Rc::default();
@@ -890,18 +904,11 @@ fn unknown_names_get_warnings_once_the_catalog_is_loaded(cx: &mut TestAppContext
     });
     assert_eq!(squiggles, 2);
     // Hovering one shows its message (the editor's hover provider).
-    let state = f.state(cx);
-    let hover = cx.update(|window, cx| {
-        let provider = state.update(cx, |s, _| s.lsp_mut().hover_provider.clone().unwrap());
-        let rope = state.read(cx).text().clone();
-        let at = NAV_SQL.find("nowhere").unwrap() + 2;
-        provider.hover(&rope, at, window, cx)
-    });
-    let hover = futures::executor::block_on(hover).unwrap().unwrap();
-    assert!(matches!(
-        hover.contents,
-        lsp_types::HoverContents::Markup(m) if m.value == "Unknown table “nowhere”"
-    ));
+    let at = NAV_SQL.find("nowhere").unwrap() + 2;
+    assert_eq!(
+        hover_at(&f, at, cx).as_deref(),
+        Some("Unknown table “nowhere”")
+    );
     // A fix clears its warning a moment after typing stops.
     let at = NAV_SQL.find("totl").unwrap() + 3;
     f.caret_to(at, cx);
@@ -947,4 +954,26 @@ fn shift_f6_puts_a_cursor_on_each_occurrence_of_an_alias(cx: &mut TestAppContext
     f.set(sql, 18..18, cx);
     press(cx, "shift-f6");
     assert_eq!(f.selection(cx), 18..18);
+}
+
+#[gpui::test]
+fn hovering_a_column_shows_its_type(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.set(NAV_SQL, 0..0, cx);
+    f.with_demo_catalog(cx);
+    let at = |name: &str| NAV_SQL.find(name).unwrap() + 1;
+    assert_eq!(
+        hover_at(&f, at("total"), cx).as_deref(),
+        Some("`total` **numeric(12,2)**\n\ncolumn of table `public.orders`")
+    );
+    assert_eq!(
+        hover_at(&f, at("customers c"), cx).as_deref(),
+        Some("table `public.customers`\n\n5 columns · ~0 rows")
+    );
+    // An alias, a keyword: no card.
+    assert_eq!(hover_at(&f, at("o.total") - 1, cx), None);
+    assert_eq!(hover_at(&f, at("join"), cx), None);
+    // Redis: none.
+    cx.update(|_, cx| f.editor.update(cx, |e, cx| e.set_redis(true, cx)));
+    assert_eq!(hover_at(&f, at("total"), cx), None);
 }

@@ -527,3 +527,60 @@ fn snowflake_names_fold_to_upper_case() {
         []
     );
 }
+
+#[test]
+fn describe_shows_a_columns_type_and_its_table() {
+    let mut s = schemas();
+    let orders = &mut s[0].tables[1];
+    orders.rows = 98_120;
+    orders.columns[0] = Column {
+        name: "id".into(),
+        ty: "bigint".into(),
+        pk: true,
+        default: Some("nextval('orders_id_seq'::regclass)".into()),
+        ..Column::default()
+    };
+    orders.columns[1] = Column {
+        name: "user_id".into(),
+        ty: "integer".into(),
+        nullable: false,
+        ..Column::default()
+    };
+    orders.columns[2] = Column {
+        name: "total".into(),
+        ty: "numeric(10,2)".into(),
+        nullable: true,
+        ..Column::default()
+    };
+    let opts = ResolveOptions::default();
+    let hover = |sql: &str, at: &str| {
+        let pos = sql.find(at).unwrap() + 1;
+        let def = definition_at(sql, pos, &s, &opts).unwrap();
+        describe(&def.target, &s).unwrap()
+    };
+    let sql = "select o.total, o.user_id, id from orders o";
+    assert_eq!(
+        hover(sql, "total"),
+        "`total` **numeric(10,2)**\n\ncolumn of table `public.orders`"
+    );
+    assert_eq!(
+        hover(sql, "user_id"),
+        "`user_id` **integer** · not null\n\ncolumn of table `public.orders`"
+    );
+    assert_eq!(
+        hover(sql, "id from"),
+        "`id` **bigint** · primary key · default `nextval('orders_id_seq'::regclass)`\n\n\
+         column of table `public.orders`"
+    );
+    assert_eq!(
+        hover(sql, "orders o"),
+        "table `public.orders`\n\n4 columns · ~98k rows"
+    );
+    assert_eq!(
+        hover("select id from active_users", "active_users"),
+        "view `public.active_users`\n\n2 columns"
+    );
+    // A local name has no card.
+    let def = definition_at(sql, sql.find("o.total").unwrap(), &s, &opts).unwrap();
+    assert_eq!(describe(&def.target, &s), None);
+}

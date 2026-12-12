@@ -3,6 +3,8 @@
 //! - [`definition_at`]: what the name at a caret refers to (Go to
 //!   Declaration): a table, view or column of the catalog, a schema, or an
 //!   alias, CTE or output column declared in the statement;
+//! - [`describe`]: what the editor's hover card says about a catalog
+//!   target (a column's type, a table's size);
 //! - [`unresolved`]: table and column references that name nothing in the
 //!   loaded catalog (the editor's warnings);
 //! - [`usages_at`]: the names in the statement that refer to the same thing
@@ -504,6 +506,79 @@ pub fn definition_at(
         origin: range(&stmt.toks[k]),
         target,
     })
+}
+
+/// The hover card of a catalog target, as markdown: a column's type and
+/// constraints and its table, a table's kind and size, a schema's tables.
+/// None for a local name, or when the catalog doesn't have the target.
+pub fn describe(target: &Target, schemas: &[Schema]) -> Option<String> {
+    let schema_of = |name: &str| schemas.iter().find(|s| s.name == name);
+    let table_of =
+        |schema: &str, table: &str| schema_of(schema)?.tables.iter().find(|t| t.name == table);
+    match target {
+        Target::Schema { schema } => {
+            let s = schema_of(schema)?;
+            Some(format!(
+                "schema {}\n\n{}",
+                code(schema),
+                plural(s.tables.len(), "table", "tables")
+            ))
+        }
+        Target::Table { schema, table, .. } => {
+            let t = table_of(schema, table)?;
+            let mut about = vec![plural(t.columns.len(), "column", "columns")];
+            if t.kind == TableKind::Table && t.rows >= 0 {
+                about.push(format!(
+                    "~{} rows",
+                    crate::grid::format::compact_count(t.rows as u64)
+                ));
+            }
+            Some(format!(
+                "{} {}\n\n{}",
+                t.kind.as_str(),
+                code(&format!("{schema}.{table}")),
+                about.join(" · ")
+            ))
+        }
+        Target::Column {
+            schema,
+            table,
+            column,
+            ..
+        } => {
+            let t = table_of(schema, table)?;
+            let c = t.columns.iter().find(|c| &c.name == column)?;
+            let mut line = format!("{} **{}**", code(&c.name), c.ty);
+            if c.pk {
+                line.push_str(" · primary key");
+            } else if !c.nullable {
+                line.push_str(" · not null");
+            }
+            if let Some(default) = c.default.as_deref().filter(|d| !d.is_empty()) {
+                line.push_str(" · default ");
+                line.push_str(&code(default));
+            }
+            Some(format!(
+                "{line}\n\ncolumn of {} {}",
+                t.kind.as_str(),
+                code(&format!("{schema}.{table}"))
+            ))
+        }
+        Target::Local { .. } => None,
+    }
+}
+
+/// `text` as a markdown code span (names keep their underscores).
+fn code(text: &str) -> String {
+    if text.contains('`') {
+        format!("`` {text} ``")
+    } else {
+        format!("`{text}`")
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The names of the statement that refer to what the name at `pos` refers

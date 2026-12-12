@@ -356,8 +356,26 @@ pub fn tokenize_into_in(
         out,
         last_blank: false,
         dialect,
+        fine: false,
     };
     t.run(catalog);
+}
+
+/// [`tokenize_in`] without a catalog, for the formatter: plain runs are not
+/// merged except blanks, so every word, quoted name and `(` `)` `,` `;` is a
+/// token of its own. Operator runs still merge (`::`, `->>`), exactly as in
+/// highlighting, so the two read the SQL the same way.
+pub(crate) fn tokenize_fine(sql: &str, dialect: Dialect) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut t = Tokenizer {
+        sql,
+        out: &mut out,
+        last_blank: false,
+        dialect,
+        fine: true,
+    };
+    t.run(None);
+    out
 }
 
 struct Tokenizer<'a, 'o> {
@@ -366,11 +384,17 @@ struct Tokenizer<'a, 'o> {
     /// The last token is a plain run of blanks only.
     last_blank: bool,
     dialect: Dialect,
+    /// Merge only blank plain runs (and operators): [`tokenize_fine`].
+    fine: bool,
 }
 
 impl Tokenizer<'_, '_> {
     fn push(&mut self, kind: TokenKind, start: usize, end: usize) {
-        let mergeable = matches!(kind, TokenKind::Plain | TokenKind::Operator);
+        let mergeable = match kind {
+            TokenKind::Operator => true,
+            TokenKind::Plain => !self.fine || (self.last_blank && is_blank(&self.sql[start..end])),
+            _ => false,
+        };
         if let Some(last) = self.out.last_mut()
             && mergeable
             && last.kind == kind
@@ -422,9 +446,15 @@ impl Tokenizer<'_, '_> {
                 continue;
             }
             // 'string' with '' escapes; E'…' and N'…' prefixes stay with the string.
-            if c == b'\'' || (matches!(c, b'E' | b'e' | b'N' | b'n') && next == b'\'') {
+            // E'…' (and every Snowflake string) also reads `\` as an escape. A
+            // prefix starts a word: not after `$1` or `$$` (statement splitting
+            // reads it the same way).
+            let prefix = matches!(c, b'E' | b'e' | b'N' | b'n')
+                && next == b'\''
+                && !char_before(sql, i).is_some_and(is_ident);
+            if c == b'\'' || prefix {
                 let mut j = if c == b'\'' { i + 1 } else { i + 2 };
-                let backslash = self.dialect.backslash_strings();
+                let backslash = self.dialect.backslash_strings() || matches!(c, b'E' | b'e');
                 while j < n {
                     if backslash && b[j] == b'\\' {
                         j += 2;
@@ -937,8 +967,13 @@ mod tests {
             sf_kinds("where a = :p"),
             ["keyword:where", "plain:a", "operator:=", "param::p"]
         );
-        // Postgres keeps its own reading.
+        // Postgres keeps its own reading; only its E'…' strings escape with `\`.
         assert_eq!(kinds("// x"), ["operator://", "plain:x"]);
+        assert_eq!(
+            kinds(r"E'it\'s' 'a\' x"),
+            [r"string:E'it\'s'", r"string:'a\'", "plain:x"]
+        );
+        assert_eq!(kinds(r"$1E'\'"), ["param:$1", "plain:E", r"string:'\'"]);
         assert_eq!(kinds("x :p"), ["plain:x", "param::p"]);
         assert_eq!(kinds("variant"), ["plain:variant"]);
         assert_eq!(sf_kinds("variant"), ["type:variant"]);

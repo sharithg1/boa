@@ -17,6 +17,9 @@
 //!   while erasing), ↑ ↓ PgUp PgDn move, Enter inserts before the rest of the
 //!   word, Tab replaces the whole word, Esc closes; `count(|)` puts the caret
 //!   inside, a schema (`billing.`) re-opens on its tables;
+//! - **Reformat SQL** (⌥⌘L, [`SqlEditor::reformat`]): the selection, else the
+//!   whole console, through `boa_core::sql::format` with the Settings prefs,
+//!   as one edit ⌘Z undoes;
 //! - the statement under the caret is outlined while the editor has focus;
 //! - [`SqlEditorEvent`] reports text changes and the caret (status bar).
 //!
@@ -40,7 +43,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use boa_core::sql::{Catalog, CompletionResult, Dialect, Schema, Span};
+use boa_core::sql::{
+    Catalog, CompletionResult, Dialect, FormatOptions, Schema, Span, format_sql, format_with_caret,
+};
 use gpui::{
     App, AppContext as _, Context, Entity, EntityInputHandler as _, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
@@ -51,7 +56,8 @@ use gpui_component::input::{
 };
 
 use crate::actions::{
-    Confirm, Dismiss, RunOrArm, SelectNext, SelectPageDown, SelectPageUp, SelectPrevious,
+    Confirm, Dismiss, ReformatSql, RunOrArm, SelectNext, SelectPageDown, SelectPageUp,
+    SelectPrevious,
 };
 use crate::theme::{self, ActivePalette as _, Palette};
 
@@ -217,6 +223,31 @@ fn utf16_range(text: &str, range: Range<usize>) -> Range<usize> {
         .get(range.start..range.end)
         .map_or(0, |s| s.encode_utf16().count());
     start..start + len
+}
+
+/// The part of `old` that differs from `new` (a byte range of `old`, on char
+/// boundaries) and what replaces it: the common start and end are kept.
+pub fn changed_part<'n>(old: &str, new: &'n str) -> (Range<usize>, &'n str) {
+    let mut head = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(head) || !new.is_char_boundary(head) {
+        head -= 1;
+    }
+    let room = old.len().min(new.len()) - head;
+    let mut tail = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(room)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    (head..old.len() - tail, &new[head..new.len() - tail])
 }
 
 /// The 1-based caret position of byte `offset`.
@@ -596,6 +627,64 @@ impl SqlEditor {
         cx.notify();
     }
 
+    /// Reformat SQL's settings: the prefs (defaults without an app), this
+    /// console's dialect.
+    fn format_options(&self, cx: &App) -> FormatOptions {
+        let mut opts = FormatOptions {
+            dialect: self.dialect,
+            ..FormatOptions::default()
+        };
+        if let Some(state) = crate::app_state::AppState::try_global(cx) {
+            let prefs = state.prefs.read(cx).get();
+            opts.keyword_case = prefs.format_keyword_case;
+            opts.indent = prefs.format_indent as usize;
+        }
+        opts
+    }
+
+    /// Reformat SQL (⌥⌘L, the toolbar, the ⌘K palette): the selection, else
+    /// the whole console, as one edit that ⌘Z undoes. Afterwards the
+    /// formatted selection stays selected; without one the caret stays with
+    /// the token it was on. Not for Redis consoles. Returns whether the text
+    /// changed.
+    pub fn reformat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.redis {
+            return false;
+        }
+        let opts = self.format_options(cx);
+        let (text, selection) = {
+            let state = self.state.read(cx);
+            (state.value(), state.selected_range())
+        };
+        let (range, formatted, select) = if selection.is_empty() {
+            let (out, caret) = format_with_caret(&text, selection.start, &opts);
+            (0..text.len(), out, caret..caret)
+        } else {
+            let out = format_sql(&text[selection.clone()], &opts);
+            let end = selection.start + out.len();
+            (selection.clone(), out, selection.start..end)
+        };
+        let old = &text[range.clone()];
+        if old == formatted {
+            return false;
+        }
+        // Replace only what changed: a smaller edit for the undo history and
+        // the highlighter.
+        let (part, insert) = changed_part(old, &formatted);
+        let part = range.start + part.start..range.start + part.end;
+        self.completion = None;
+        self.armed = None;
+        self.state.update(cx, |state, cx| {
+            state.focus(window, cx);
+            let utf16 = utf16_range(&text, part);
+            state.replace_text_in_range(Some(utf16), insert, window, cx);
+            state.set_selected_range(select, cx);
+        });
+        self.refresh_marks(window, cx);
+        cx.notify();
+        true
+    }
+
     /// Hover in the list.
     pub fn hover_completion(&mut self, i: usize, cx: &mut Context<Self>) {
         if let Some(open) = &mut self.completion
@@ -789,6 +878,10 @@ impl SqlEditor {
         self.run_or_arm(false, window, cx);
     }
 
+    fn reformat_action(&mut self, _: &ReformatSql, window: &mut Window, cx: &mut Context<Self>) {
+        self.reformat(window, cx);
+    }
+
     fn move_selection(&mut self, step: Move, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(armed) = &mut self.armed {
             let n = armed.items.len();
@@ -963,6 +1056,7 @@ impl Render for SqlEditor {
             .on_action(cx.listener(Self::accept_completion_or_indent))
             .on_action(cx.listener(Self::trigger_completion))
             .on_action(cx.listener(Self::run_or_arm_action))
+            .on_action(cx.listener(Self::reformat_action))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                 this.move_selection(Move::Up, window, cx)
             }))

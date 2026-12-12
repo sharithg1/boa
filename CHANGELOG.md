@@ -17,9 +17,11 @@ New shows it again).
 ### New
 
 - The Database Explorer shows more of a PostgreSQL database: materialized views in their own folder, functions and procedures (with their signatures), sequences, types (enums with their labels, domains and composite types), each table's triggers and the database's extensions. Double-click one, or use Show DDL from its menu, to see its definition in a new console.
+- Reformat SQL (⌥⌘L, the console toolbar or ⌘K) lays out the selection, or the whole console, one clause per line with indented subqueries, as a single edit that ⌘Z undoes. Strings, quoted names, comments and function bodies are left exactly as they are. Settings → SQL formatting picks the keyword case and the indent.
 
 ### Fixed
 
+- Highlighting and statement splitting read a backslash inside a Postgres E'…' string as an escape, so E'it\'s' no longer runs on past its closing quote.
 - Scrolling a table sideways past its last column no longer pulls the column headers away from the data.
 
 ## 0.13.0 - 2026-12-11

@@ -597,3 +597,93 @@ fn ime_composition_commits_into_the_buffer(cx: &mut TestAppContext) {
     settle(cx);
     assert_eq!(f.ran(), vec!["select '한'".to_owned()]);
 }
+
+#[gpui::test]
+fn cmd_alt_l_reformats_the_console_as_one_undoable_edit(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let sql =
+        "-- report\nselect id,name from customers where id=7 and name like 'a%';\nselect 2;\n";
+    let caret = sql.find("customers").unwrap() + 3;
+    f.set(sql, caret..caret, cx);
+    // Typing first: undo must not take the typing with the reformat.
+    cx.simulate_input(" ");
+    settle(cx);
+    let typed = f.text(cx);
+    cx.simulate_keystrokes("cmd-alt-l");
+    settle(cx);
+    let formatted = "\
+-- report
+SELECT
+    id,
+    name
+FROM cus tomers
+WHERE id = 7
+    AND name LIKE 'a%';
+SELECT 2;
+";
+    assert_eq!(f.text(cx), formatted);
+    // The caret stays with its token, after the space just typed.
+    assert_eq!(
+        &formatted[..f.cursor(cx)],
+        &formatted[..formatted.find("tomers").unwrap()]
+    );
+    cx.simulate_keystrokes("cmd-z");
+    settle(cx);
+    assert_eq!(f.text(cx), typed, "one ⌘Z undoes the whole reformat");
+    cx.simulate_keystrokes("cmd-shift-z");
+    settle(cx);
+    assert_eq!(f.text(cx), formatted);
+    // Formatted already: nothing changes, nothing to undo.
+    cx.simulate_keystrokes("cmd-alt-l");
+    settle(cx);
+    assert_eq!(f.text(cx), formatted);
+    cx.simulate_keystrokes("cmd-z");
+    settle(cx);
+    assert_eq!(f.text(cx), typed);
+}
+
+#[gpui::test]
+fn a_selection_is_reformatted_alone_and_stays_selected(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let sql = "select 1;\nselect a,b from t;\nselect   3;";
+    let from = sql.find("select a").unwrap();
+    let to = sql.find(";\nselect   3").unwrap();
+    f.set(sql, from..to, cx);
+    cx.simulate_keystrokes("cmd-alt-l");
+    settle(cx);
+    let want = "select 1;\nSELECT\n    a,\n    b\nFROM t;\nselect   3;";
+    assert_eq!(f.text(cx), want);
+    let state = f.state(cx);
+    let selected = cx.update(|_, cx| state.read(cx).selected_range());
+    assert_eq!(&want[selected], "SELECT\n    a,\n    b\nFROM t");
+}
+
+#[gpui::test]
+fn reformat_follows_the_dialect_and_leaves_redis_alone(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    // Snowflake: `//` starts a comment, which ends its line.
+    let editor = f.editor.clone();
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.set_dialect(Dialect::Snowflake, cx)));
+    f.set("select v:Name::string // keep, me\nfrom t", 0..0, cx);
+    cx.simulate_keystrokes("cmd-alt-l");
+    settle(cx);
+    assert_eq!(f.text(cx), "SELECT v:Name::string // keep, me\nFROM t");
+    // Redis: commands, not SQL.
+    cx.update(|_, cx| editor.update(cx, |e, cx| e.set_redis(true, cx)));
+    f.set("get   key", 0..0, cx);
+    cx.simulate_keystrokes("cmd-alt-l");
+    settle(cx);
+    assert_eq!(f.text(cx), "get   key");
+    let changed = cx.update(|window, cx| editor.update(cx, |e, cx| e.reformat(window, cx)));
+    assert!(!changed);
+}
+
+#[test]
+fn changed_part_keeps_the_common_start_and_end() {
+    assert_eq!(changed_part("select a", "SELECT a"), (0..6, "SELECT"));
+    assert_eq!(changed_part("a,b", "a,\n    b"), (2..2, "\n    "));
+    assert_eq!(changed_part("same", "same"), (4..4, ""));
+    // Never inside a character.
+    assert_eq!(changed_part("é", "è"), (0..2, "è"));
+    assert_eq!(changed_part("aa", "aaa"), (2..2, "a"));
+}

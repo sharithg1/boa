@@ -610,6 +610,7 @@ impl Workspace {
             .or_else(|| schema_names.first().cloned())
             .unwrap_or_else(|| "public".to_owned());
         let run_editor = editor.clone();
+        let format_editor = editor.clone();
         let cancel_console = console.clone();
         let picker_console = console.clone();
         let picker_editor = editor.clone();
@@ -707,6 +708,23 @@ impl Workspace {
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleQueryHistory), cx)),
             )
+            // DataGrip's Reformat Code (not for Redis commands).
+            .when(!redis, |d| {
+                d.child(
+                    tool_button(
+                        "console-reformat",
+                        IconName::TextAlignStart,
+                        "Reformat SQL (⌥⌘L)",
+                        true,
+                        None,
+                        cx,
+                    )
+                    .debug_selector(|| "console-reformat".into())
+                    .on_click(move |_, window, cx| {
+                        format_editor.update(cx, |e, cx| e.reformat(window, cx));
+                    }),
+                )
+            })
             .child(vsep(cx).mx(px(6.)))
             // TxControls.tsx: the transaction mode and state (not for Redis,
             // which has no sessions to hold one, nor Snowflake, whose

@@ -15,7 +15,9 @@
 //!
 //! One addition: `rowLimit` is read as a whole number in 1..=5,000
 //! ([`ROW_LIMIT_MAX`], the largest value Settings offers), so a hand-edited
-//! file can't ask the backend for huge pages.
+//! file can't ask the backend for huge pages. The GPUI app's own prefs
+//! (Reformat SQL's `formatKeywordCase` and `formatIndent`) follow the same
+//! rules: a value of the wrong shape keeps the default.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
@@ -24,6 +26,8 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
+
+use crate::sql::format::{DEFAULT_INDENT, KeywordCase};
 
 /// File name of the prefs in the config dir.
 pub const PREFS_FILE: &str = "prefs.json";
@@ -52,6 +56,8 @@ pub const ROW_LIMIT_CHOICES: [u32; 4] = [100, 500, 1_000, 5_000];
 pub const RECENT_COUNT_CHOICES: [u32; 4] = [3, 5, 8, 10];
 /// What Settings offers for `historyDays` (0: forever).
 pub const HISTORY_DAYS_CHOICES: [u32; 5] = [7, 30, 90, 365, 0];
+/// The widest `formatIndent` read from prefs.json (Settings offers 2 and 4).
+pub const FORMAT_INDENT_MAX: u32 = 8;
 
 /// The right panel's tabs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -160,6 +166,10 @@ pub struct Prefs {
     /// The colour theme, by kit's theme id ([`DEFAULT_THEME`] when unset). An
     /// id this version doesn't know is kept, and shows the default theme.
     pub theme: String,
+    /// Reformat SQL (⌥⌘L): how keywords are written.
+    pub format_keyword_case: KeywordCase,
+    /// Reformat SQL: spaces per indent level (1..=[`FORMAT_INDENT_MAX`]).
+    pub format_indent: u32,
     /// Fields this version does not know, written back unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -181,7 +191,7 @@ pub const KEPT_ON_RESET: [&str; 7] = [
 pub const DEFAULT_THEME: &str = "default-dark";
 
 /// The JSON names of every known field, in order.
-pub const FIELDS: [&str; 15] = [
+pub const FIELDS: [&str; 17] = [
     "rowLimit",
     "confirmDestructive",
     "recordHistory",
@@ -197,6 +207,8 @@ pub const FIELDS: [&str; 15] = [
     "rightPanelWidth",
     "rightTab",
     "theme",
+    "formatKeywordCase",
+    "formatIndent",
 ];
 
 impl Default for Prefs {
@@ -218,6 +230,8 @@ impl Default for Prefs {
             right_panel_width: 340,
             right_tab: RightTab::Structure,
             theme: DEFAULT_THEME.to_owned(),
+            format_keyword_case: KeywordCase::Upper,
+            format_indent: DEFAULT_INDENT,
             extra: Map::new(),
         }
     }
@@ -303,6 +317,13 @@ impl Prefs {
                 "theme" => {
                     if let Some(id) = v.as_str().filter(|id| !id.is_empty()) {
                         prefs.theme = id.to_owned();
+                    }
+                }
+                // "upper" | "lower" | "preserve".
+                "formatKeywordCase" => set(&mut prefs.format_keyword_case, &v),
+                "formatIndent" => {
+                    if let Some(n) = whole(&v).filter(|n| (1..=FORMAT_INDENT_MAX).contains(n)) {
+                        prefs.format_indent = n;
                     }
                 }
                 _ => {
@@ -534,7 +555,7 @@ mod tests {
         }
     }
 
-    const DEFAULT_JSON: &str = r#"{"rowLimit":500,"confirmDestructive":true,"recordHistory":true,"historyDays":30,"sidebarRowCounts":true,"sidebarViews":true,"recentCount":5,"connectionOrder":[],"treeExpanded":{},"scopes":{},"bottomHeight":280,"sidebarWidth":260,"rightPanelWidth":340,"rightTab":"structure","theme":"default-dark"}"#;
+    const DEFAULT_JSON: &str = r#"{"rowLimit":500,"confirmDestructive":true,"recordHistory":true,"historyDays":30,"sidebarRowCounts":true,"sidebarViews":true,"recentCount":5,"connectionOrder":[],"treeExpanded":{},"scopes":{},"bottomHeight":280,"sidebarWidth":260,"rightPanelWidth":340,"rightTab":"structure","theme":"default-dark","formatKeywordCase":"upper","formatIndent":4}"#;
 
     #[test]
     fn defaults_serialize_like_json_stringify_of_default_prefs() {
@@ -604,6 +625,8 @@ mod tests {
             right_panel_width: 500,
             right_tab: RightTab::History,
             theme: "solarized-light".into(),
+            format_keyword_case: KeywordCase::Preserve,
+            format_indent: 2,
             ..Prefs::default()
         };
         p.set_expanded("conn:a", true);
@@ -620,6 +643,26 @@ mod tests {
         assert_eq!(v["treeExpanded"], json!({"conn:a": true}));
         assert_eq!(v["rightTab"], json!("history"));
         assert_eq!(v["theme"], json!("solarized-light"));
+        assert_eq!(v["formatKeywordCase"], json!("preserve"));
+        assert_eq!(v["formatIndent"], json!(2));
+    }
+
+    #[test]
+    fn format_prefs_fall_back_to_their_defaults() {
+        let p = Prefs::from_json(r#"{"formatKeywordCase":"lower","formatIndent":2}"#);
+        assert_eq!(
+            (p.format_keyword_case, p.format_indent),
+            (KeywordCase::Lower, 2)
+        );
+        for raw in [
+            r#"{"formatKeywordCase":"shouty","formatIndent":0}"#,
+            r#"{"formatKeywordCase":1,"formatIndent":99}"#,
+            r#"{"formatKeywordCase":null,"formatIndent":"4"}"#,
+        ] {
+            let p = Prefs::from_json(raw);
+            assert_eq!(p.format_keyword_case, KeywordCase::Upper, "{raw}");
+            assert_eq!(p.format_indent, DEFAULT_INDENT, "{raw}");
+        }
     }
 
     #[test]
@@ -769,6 +812,8 @@ mod tests {
             right_panel_width: 700,
             right_tab: RightTab::Info,
             theme: "monokai".into(),
+            format_keyword_case: KeywordCase::Lower,
+            format_indent: 2,
             ..Prefs::default()
         };
         p.set_expanded("n", true);
@@ -792,6 +837,8 @@ mod tests {
         assert_eq!(r.right_tab, RightTab::Info);
         // The theme is a setting: back to the default.
         assert_eq!(r.theme, DEFAULT_THEME);
+        assert_eq!(r.format_keyword_case, d.format_keyword_case);
+        assert_eq!(r.format_indent, d.format_indent);
         assert_eq!(r.extra, p.extra);
     }
 

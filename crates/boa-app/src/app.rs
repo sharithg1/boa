@@ -487,6 +487,16 @@ pub fn show_whats_new(cx: &mut App) {
     }
 }
 
+/// "Reformat SQL" in the ⌘K palette: reformats the active console (its
+/// selection, else all of it) once the palette has closed.
+pub fn reformat_console(cx: &mut App) {
+    with_main_root(cx, |root, window, cx| {
+        if let Some(editor) = root.workspace().read(cx).editor(cx) {
+            editor.update(cx, |e, cx| e.reformat(window, cx));
+        }
+    });
+}
+
 fn with_main_root(
     cx: &mut App,
     f: impl FnOnce(&mut RootView, &mut gpui::Window, &mut gpui::Context<RootView>) + 'static,

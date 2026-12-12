@@ -103,6 +103,10 @@ actions!(
         RunOrArm,
         /// ⌘↵ in the value editor: save the value (Phase 4).
         SaveValue,
+        /// ⌥⌘L in a console, the toolbar's Reformat button, "Reformat SQL"
+        /// in the ⌘K palette: reformat the selection, else the whole
+        /// console, as one undoable edit (editor; `boa_core::sql::format`).
+        ReformatSql,
     ]
 );
 /// Tab: accept the open completion, else indent.

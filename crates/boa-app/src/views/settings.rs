@@ -13,6 +13,7 @@
 
 use std::time::Duration;
 
+use boa_core::sql::KeywordCase;
 use boa_core::state::prefs::Prefs as CorePrefs;
 use gpui::prelude::*;
 use gpui::{
@@ -64,6 +65,9 @@ struct Section {
 
 const RECENT: [(u32, &str); 4] = [(3, "3"), (5, "5"), (8, "8"), (10, "10")];
 const ROW_LIMIT: [(u32, &str); 4] = [(100, "100"), (500, "500"), (1000, "1,000"), (5000, "5,000")];
+/// Reformat SQL's keyword case, by its index in [`KeywordCase::ALL`].
+const KEYWORD_CASE: [(u32, &str); 3] = [(0, "UPPER"), (1, "lower"), (2, "As typed")];
+const FORMAT_INDENT: [(u32, &str); 2] = [(2, "2 spaces"), (4, "4 spaces")];
 const HISTORY_DAYS: [(u32, &str); 5] = [
     (7, "7 days"),
     (30, "30 days"),
@@ -72,7 +76,7 @@ const HISTORY_DAYS: [(u32, &str); 5] = [
     (0, "Forever"),
 ];
 
-const SECTIONS: [Section; 3] = [
+const SECTIONS: [Section; 4] = [
     Section {
         title: "Appearance",
         rows: &[Row {
@@ -147,13 +151,45 @@ const SECTIONS: [Section; 3] = [
             },
         ],
     },
+    Section {
+        title: "SQL formatting",
+        rows: &[
+            Row {
+                id: "formatKeywordCase",
+                label: "Keyword case",
+                desc: Some(
+                    "How Reformat SQL (⌥⌘L) writes keywords like SELECT. Names, strings and comments are never changed.",
+                ),
+                control: Control::Select(
+                    &KEYWORD_CASE,
+                    |p| p.format_keyword_case as u32,
+                    |p, v| {
+                        if let Some(case) = KeywordCase::ALL.get(v as usize) {
+                            p.format_keyword_case = *case;
+                        }
+                    },
+                ),
+            },
+            Row {
+                id: "formatIndent",
+                label: "Indent",
+                desc: Some("Spaces per level when Reformat SQL indents."),
+                control: Control::Select(
+                    &FORMAT_INDENT,
+                    |p| p.format_indent,
+                    |p, v| p.format_indent = v,
+                ),
+            },
+        ],
+    },
 ];
 
 /// The Keyboard page (SettingsView.tsx `KEYS`).
-pub const KEYS: [(&str, &str); 10] = [
+pub const KEYS: [(&str, &str); 11] = [
     ("⌘K", "Search tables"),
     ("⌘T / ⌥N", "New query"),
     ("⌘↵", "Run query"),
+    ("⌥⌘L", "Reformat SQL"),
     ("⌘⌥E", "Query history"),
     ("⌘W", "Close tab"),
     ("⌥1 … ⌥9", "Go to tab"),
@@ -1104,6 +1140,7 @@ mod window_tests {
             ("recentCount", &RECENT[..]),
             ("rowLimit", &ROW_LIMIT[..]),
             ("historyDays", &HISTORY_DAYS[..]),
+            ("formatIndent", &FORMAT_INDENT[..]),
         ] {
             for &(value, _) in choices {
                 vcx.update(|_, cx| view.update(cx, |v, cx| v.select(id, value, cx)));
@@ -1111,10 +1148,18 @@ mod window_tests {
                 assert_eq!(prefs_json(&dir)[id], value, "{id} = {value}");
             }
         }
+        // Keyword case: saved by name.
+        for (value, name) in [(1, "lower"), (2, "preserve"), (0, "upper")] {
+            vcx.update(|_, cx| view.update(cx, |v, cx| v.select("formatKeywordCase", value, cx)));
+            settle(&mut vcx);
+            assert_eq!(prefs_json(&dir)["formatKeywordCase"], name);
+        }
         // Not a choice of the menu: ignored.
         vcx.update(|_, cx| view.update(cx, |v, cx| v.select("rowLimit", 123, cx)));
+        vcx.update(|_, cx| view.update(cx, |v, cx| v.select("formatKeywordCase", 7, cx)));
         settle(&mut vcx);
         assert_eq!(prefs_json(&dir)["rowLimit"], 5000);
+        assert_eq!(prefs_json(&dir)["formatKeywordCase"], "upper");
         // The colour theme: saved by id, and on at once.
         for (i, t) in kit::theme::THEMES.iter().enumerate() {
             vcx.update(|_, cx| view.update(cx, |v, cx| v.select("theme", i as u32, cx)));
@@ -1138,7 +1183,9 @@ mod window_tests {
                 "rowLimit",
                 "confirmDestructive",
                 "recordHistory",
-                "historyDays"
+                "historyDays",
+                "formatKeywordCase",
+                "formatIndent"
             ]
         );
     }
@@ -1163,6 +1210,15 @@ mod window_tests {
             });
         });
         settle(&mut vcx);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        // The button is below the last section: scroll down to it.
+        let page = gpui::point(px(crate::tests::WIDTH * 0.6), px(crate::tests::HEIGHT / 2.));
+        vcx.simulate_event(gpui::ScrollEvent {
+            position: page,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))),
+            ..Default::default()
+        });
         vcx.update(|window, _| window.refresh());
         vcx.run_until_parked();
         click(&mut vcx, "settings-reset");
@@ -1231,5 +1287,13 @@ mod tests {
         assert_eq!(RECENT.map(|c| c.0), core::RECENT_COUNT_CHOICES);
         assert_eq!(ROW_LIMIT.map(|c| c.0), core::ROW_LIMIT_CHOICES);
         assert_eq!(HISTORY_DAYS.map(|c| c.0), core::HISTORY_DAYS_CHOICES);
+        assert_eq!(
+            FORMAT_INDENT.map(|c| c.0),
+            boa_core::sql::format::INDENT_CHOICES
+        );
+        assert_eq!(KEYWORD_CASE.len(), KeywordCase::ALL.len());
+        for (i, case) in KeywordCase::ALL.into_iter().enumerate() {
+            assert_eq!(case as usize, i, "Settings saves the index");
+        }
     }
 }

@@ -241,6 +241,27 @@ WHERE id = ANY($2)"
 }
 
 #[test]
+fn digit_dollar_tags_and_bare_point_numbers_stay_whole() {
+    // Postgres reads both as one literal; formatting must not reach inside.
+    assert_eq!(
+        fmt("select $fn1$ select  1 $fn1$"),
+        "SELECT $fn1$ select  1 $fn1$"
+    );
+    assert_eq!(
+        fmt("select 1.e-2,1.e+2 ,1."),
+        "SELECT\n    1.e-2,\n    1.e+2,\n    1."
+    );
+    assert_eq!(fmt("select t1.c from t1"), "SELECT t1.c\nFROM t1");
+    for sql in [
+        "select $fn1$ select  1 $fn1$",
+        "select 1.e-2 + 1. - .5e3",
+        "select t1.c",
+    ] {
+        assert_safe(sql);
+    }
+}
+
+#[test]
 fn string_literals_comments_and_dollar_bodies_survive_byte_for_byte() {
     let body = "$body$\n  select  1 ;  -- keep   me\n   from   x\n$body$";
     let sql = format!(
@@ -411,7 +432,11 @@ fn the_dev_fixtures_keep_their_reading_and_are_stable() {
 
 #[test]
 fn formats_unfinished_and_odd_sql_without_losing_anything() {
+    // An unfinished escape at the very end (it used to panic).
+    assert_eq!(fmt("select E'\\"), "SELECT E'\\");
+    assert_eq!(fmt_in("select '\\", Dialect::Snowflake), "SELECT '\\");
     for sql in [
+        "select E'\\",
         "select (",
         "select )",
         "select ((a)",

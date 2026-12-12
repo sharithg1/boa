@@ -102,7 +102,8 @@ pub fn split_statements_in(sql: &str, dialect: Dialect) -> Vec<Statement> {
             let backslash = c == b'\'' && (dialect.backslash_strings() || e_prefix);
             while j < n {
                 if backslash && b[j] == b'\\' {
-                    j += 2;
+                    // An unfinished `E'\` ends the text: stop there.
+                    j = (j + 2).min(n);
                 } else if b[j] == c {
                     if at(j + 1) == c {
                         j += 2;

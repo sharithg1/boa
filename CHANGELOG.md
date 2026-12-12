@@ -24,6 +24,7 @@ New shows it again).
 ### Fixed
 
 - Highlighting and statement splitting read a backslash inside a Postgres E'…' string as an escape, so E'it\'s' no longer runs on past its closing quote.
+- Dollar-quoted strings whose tag has a digit, such as $fn1$, are highlighted as strings and no longer split into statements at a semicolon inside them.
 - Scrolling a table sideways past its last column no longer pulls the column headers away from the data.
 
 ## 0.13.0 - 2026-12-11

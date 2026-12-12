@@ -17,7 +17,8 @@
 //!   while erasing), ↑ ↓ PgUp PgDn move, Enter inserts before the rest of the
 //!   word, Tab replaces the whole word, Esc closes; `count(|)` puts the caret
 //!   inside, a schema (`billing.`) re-opens on its tables;
-//! - **Reformat SQL** (⌥⌘L or the right-click menu, [`context_menu_rows`];
+//! - a DataGrip-style right-click menu with each item's key ([`context_menu_rows`]);
+//! - **Reformat SQL** (⌥⌘L or the right-click menu;
 //!   [`SqlEditor::reformat`]): the selection, else the whole console, through `boa_core::sql::format` with the Settings prefs,
 //!   as one edit ⌘Z undoes;
 //! - the statement under the caret is outlined while the editor has focus;
@@ -54,11 +55,13 @@ use gpui::{
 use gpui_component::input::{
     self, Editor, EditorState, GutterStyle, IndentInline, InputEditsEvent, InputEvent, TabSize,
 };
+use gpui_component::kbd::Kbd;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_component::native_menu::NativeMenu;
 
 use crate::actions::{
-    Confirm, Dismiss, ReformatSql, RunOrArm, SelectNext, SelectPageDown, SelectPageUp,
-    SelectPrevious,
+    Confirm, Dismiss, ExecuteStatement, ReformatSql, RunOrArm, SelectNext, SelectPageDown,
+    SelectPageUp, SelectPrevious,
 };
 use crate::theme::{self, ActivePalette as _, Palette};
 
@@ -77,19 +80,29 @@ actions!(
 /// is a separator.
 pub type MenuRow = Option<(&'static str, bool, Box<dyn Action>)>;
 
-/// The console's right-click menu: Reformat SQL (not in a Redis console) above
-/// gpui-component's usual Cut / Copy / Paste / Select All, which it replaces.
-/// Its Go to Definition and Show Code Actions are left out: the console has no
-/// language server, so they were always greyed out.
+/// The key "Execute" shows. Its [`ExecuteStatement`] has no key of its own
+/// (a click runs at once, as the toolbar's ▷), so the menu can't look it up;
+/// this is the key of [`RunOrArm`], which runs the same statement.
+pub const EXECUTE_HINT: &str = "cmd-enter";
+
+/// The console's right-click menu, grouped as DataGrip's editor menu:
+/// clipboard, Execute, Reformat (SQL consoles only), then Select All. Drawn
+/// by gpui-component's `PopupMenu`, which shows each action's key from the
+/// keymap (macOS's native menu can't), in place of the input's native menu
+/// (Go to Definition and Show Code Actions, always off without a language
+/// server, are gone with it).
 pub fn context_menu_rows(sql: bool, selection: bool) -> Vec<MenuRow> {
-    let mut rows: Vec<MenuRow> = Vec::new();
+    let mut rows: Vec<MenuRow> = vec![
+        Some(("Cut", selection, Box::new(input::Cut))),
+        Some(("Copy", selection, Box::new(input::Copy))),
+        Some(("Paste", true, Box::new(input::Paste))),
+        None,
+        Some(("Execute", true, Box::new(ExecuteStatement))),
+    ];
     if sql {
-        rows.push(Some(("Reformat SQL", true, Box::new(ReformatSql))));
         rows.push(None);
+        rows.push(Some(("Reformat SQL", true, Box::new(ReformatSql))));
     }
-    rows.push(Some(("Cut", selection, Box::new(input::Cut))));
-    rows.push(Some(("Copy", selection, Box::new(input::Copy))));
-    rows.push(Some(("Paste", true, Box::new(input::Paste))));
     rows.push(None);
     rows.push(Some(("Select All", true, Box::new(input::SelectAll))));
     rows
@@ -901,6 +914,15 @@ impl SqlEditor {
         self.run_or_arm(false, window, cx);
     }
 
+    fn execute_action(
+        &mut self,
+        _: &ExecuteStatement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_or_arm(true, window, cx);
+    }
+
     fn reformat_action(&mut self, _: &ReformatSql, window: &mut Window, cx: &mut Context<Self>) {
         self.reformat(window, cx);
     }
@@ -1065,19 +1087,26 @@ impl Render for SqlEditor {
             context.push_str(CHOOSER_CONTEXT);
         }
         let overlays = self.render_overlays(cx);
-        // Read when the menu opens (right-click has moved the caret by then).
+        // Built a frame after the right-click, which has moved the caret
+        // (outside the selection) by then. Actions go to the input, so the
+        // menu shows the keys bound in `SqlEditor > Input`.
         let this = cx.entity().downgrade();
-        let menu = move |menu: NativeMenu, _: &mut Window, cx: &mut App| {
+        let menu = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
             let Some(this) = this.upgrade() else {
                 return menu;
             };
             let editor = this.read(cx);
-            let selection = !editor.state.read(cx).selected_range().is_empty();
+            let state = editor.state.read(cx);
+            let selection = !state.selected_range().is_empty();
+            let menu = menu.min_w(px(220.)).action_context(state.focus_handle(cx));
             context_menu_rows(!editor.redis, selection)
                 .into_iter()
                 .fold(menu, |menu, row| match row {
+                    Some((label, enabled, action)) if action.as_any().is::<ExecuteStatement>() => {
+                        menu.item(item_with_hint(label, EXECUTE_HINT, action, !enabled))
+                    }
                     Some((label, enabled, action)) => {
-                        menu.menu_with_disabled(label, !enabled, action)
+                        menu.menu_with_disabled(label, action, !enabled)
                     }
                     None => menu.separator(),
                 })
@@ -1096,6 +1125,7 @@ impl Render for SqlEditor {
             .on_action(cx.listener(Self::accept_completion_or_indent))
             .on_action(cx.listener(Self::trigger_completion))
             .on_action(cx.listener(Self::run_or_arm_action))
+            .on_action(cx.listener(Self::execute_action))
             .on_action(cx.listener(Self::reformat_action))
             .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
                 this.move_selection(Move::Up, window, cx)
@@ -1124,7 +1154,9 @@ impl Render for SqlEditor {
                         .font_family(theme::MONO_FONT)
                         .text_size(theme::text::SM)
                         .line_height(theme::text::SM_LINE)
-                        .context_menu(menu)
+                        // The input still moves the caret on a right-click;
+                        // an empty native menu is never shown.
+                        .context_menu(|menu: NativeMenu, _, _| menu)
                         // Workspace.tsx's gutter: the numbers end `pr-5` before
                         // the divider, the text starts `pl-3` after it.
                         .pl(gutter_pad_left(window))
@@ -1139,7 +1171,37 @@ impl Render for SqlEditor {
             .child(gutter_divider(self.state.clone(), p.editor_divider))
             .children(frame)
             .children(overlays)
+            .context_menu(menu)
     }
+}
+
+/// A menu item with a fixed key hint, drawn as the stock items' hints (as
+/// the grid's "Revert row").
+fn item_with_hint(
+    label: &'static str,
+    hint: &'static str,
+    action: Box<dyn Action>,
+    disabled: bool,
+) -> PopupMenuItem {
+    PopupMenuItem::element(move |_, _| {
+        let key = gpui::Keystroke::parse(hint).expect("a valid keystroke");
+        div()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(label)
+            .child(
+                Kbd::new(key)
+                    .p_0()
+                    .flex_nowrap()
+                    .border_0()
+                    .bg(gpui::transparent_white()),
+            )
+    })
+    .action(action)
+    .disabled(disabled)
 }
 
 #[cfg(test)]

@@ -689,7 +689,7 @@ fn changed_part_keeps_the_common_start_and_end() {
 }
 
 #[test]
-fn the_right_click_menu_offers_reformat_sql_above_the_edit_items() {
+fn the_right_click_menu_is_grouped_as_datagrips() {
     let shown = |sql, selection| {
         context_menu_rows(sql, selection)
             .into_iter()
@@ -708,21 +708,126 @@ fn the_right_click_menu_offers_reformat_sql_above_the_edit_items() {
     assert_eq!(
         shown(true, false),
         [
-            "Reformat SQL boa::ReformatSql",
-            "--",
             "Cut (off) input::Cut",
             "Copy (off) input::Copy",
             "Paste input::Paste",
+            "--",
+            "Execute boa::ExecuteStatement",
+            "--",
+            "Reformat SQL boa::ReformatSql",
             "--",
             "Select All input::SelectAll",
         ]
     );
     let with_selection = shown(true, true);
-    assert_eq!(with_selection[2], "Cut input::Cut");
-    assert_eq!(with_selection[3], "Copy input::Copy");
+    assert_eq!(with_selection[..2], ["Cut input::Cut", "Copy input::Copy"]);
     // A Redis console has no SQL to reformat.
-    assert_eq!(shown(false, true)[0], "Cut input::Cut");
-    assert_eq!(shown(false, true).len(), 5);
+    let redis = shown(false, false);
+    assert!(!redis.iter().any(|row| row.starts_with("Reformat")));
+    assert_eq!(redis.len(), 7);
+}
+
+/// A popup menu has the focus.
+fn menu_open(cx: &mut VisualTestContext) -> bool {
+    cx.update(|window, _| {
+        window
+            .context_stack()
+            .iter()
+            .any(|c| c.contains("PopupMenu"))
+    })
+}
+
+/// Right-clicks the text at byte `at`, then picks the menu's `n`-th enabled
+/// item with ↓ and Enter, as a user would (↓ skips disabled items).
+fn right_click_and_pick(f: &Fixture, at: usize, n: usize, cx: &mut VisualTestContext) {
+    let state = f.state(cx);
+    let bounds = cx
+        .update(|_, cx| state.read(cx).range_to_bounds(&(at..at)))
+        .expect("the position is laid out");
+    let point = bounds.center();
+    cx.simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::none());
+    cx.simulate_mouse_up(point, gpui::MouseButton::Right, gpui::Modifiers::none());
+    settle(cx);
+    assert!(menu_open(cx), "a right-click opens the drawn menu");
+    for _ in 0..n {
+        cx.simulate_keystrokes("down");
+    }
+    press(cx, "enter");
+    assert!(!menu_open(cx), "the menu closes");
+}
+
+#[gpui::test]
+fn the_right_click_menu_reformats_and_executes(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let sql = "select a,b from t";
+    f.set(sql, 0..0, cx);
+    // Enabled with no selection: Paste, Execute, Reformat SQL, Select All.
+    right_click_and_pick(&f, 3, 3, cx);
+    assert_eq!(f.text(cx), "SELECT\n    a,\n    b\nFROM t");
+    right_click_and_pick(&f, 3, 2, cx);
+    assert_eq!(
+        f.ran(),
+        ["SELECT\n    a,\n    b\nFROM t"],
+        "Execute runs the statement"
+    );
+}
+
+#[gpui::test]
+fn a_right_click_inside_the_selection_reformats_just_the_selection(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    let sql = "select 1;\nselect a,b from t;";
+    let from = sql.find("select a").unwrap();
+    f.set(sql, from..sql.len() - 1, cx);
+    // Enabled with a selection: Cut, Copy, Paste, Execute, Reformat SQL, …
+    right_click_and_pick(&f, from + 2, 5, cx);
+    assert_eq!(f.text(cx), "select 1;\nSELECT\n    a,\n    b\nFROM t;");
+}
+
+#[gpui::test]
+fn the_right_click_menu_shows_each_items_key(cx: &mut TestAppContext) {
+    // The keys the menu shows: the binding of highest precedence in the
+    // input's dispatch path (gpui-component's `Kbd::binding_for_action_in`).
+    let (f, cx) = open(cx);
+    f.set("select 1", 0..0, cx);
+    let state = f.state(cx);
+    let keys = cx.update(|window, cx| {
+        let focus = state.read(cx).focus_handle(cx);
+        context_menu_rows(true, true)
+            .into_iter()
+            .flatten()
+            .map(|(label, _, action)| {
+                if action.as_any().is::<crate::actions::ExecuteStatement>() {
+                    // No key of its own: it shows ⌘↵, RunOrArm's key here.
+                    assert!(
+                        window
+                            .highest_precedence_binding_for_action_in(action.as_ref(), &focus)
+                            .is_none()
+                    );
+                    let hint = Keystroke::parse(EXECUTE_HINT).unwrap();
+                    let bound = window
+                        .bindings_for_action_in(&crate::actions::RunOrArm, &focus)
+                        .iter()
+                        .any(|b| b.keystrokes()[0].inner() == &hint);
+                    assert!(bound, "⌘↵ runs the statement too");
+                    return (label, Some(hint));
+                }
+                let key = window
+                    .highest_precedence_binding_for_action_in(action.as_ref(), &focus)
+                    .map(|b| b.keystrokes()[0].inner().clone());
+                (label, key)
+            })
+            .collect::<Vec<_>>()
+    });
+    let want = [
+        ("Cut", "cmd-x"),
+        ("Copy", "cmd-c"),
+        ("Paste", "cmd-v"),
+        ("Execute", "cmd-enter"),
+        ("Reformat SQL", "cmd-alt-l"),
+        ("Select All", "cmd-a"),
+    ]
+    .map(|(label, key)| (label, Some(Keystroke::parse(key).unwrap())));
+    assert_eq!(keys, want);
 }
 
 #[gpui::test]

@@ -103,9 +103,14 @@ actions!(
         RunOrArm,
         /// ⌘↵ in the value editor: save the value (Phase 4).
         SaveValue,
+        /// "Execute" in a console's right-click menu (no key; it shows ⌘↵):
+        /// run the selection, else the statement under the caret, offering
+        /// the chooser when several start there, as the toolbar's ▷ (editor).
+        ExecuteStatement,
         /// ⌥⌘L in a console, the toolbar's Reformat button, "Reformat SQL"
-        /// in the editor's right-click menu and the ⌘K palette: reformat the selection, else the whole
-        /// console, as one undoable edit (editor; `boa_core::sql::format`).
+        /// in the editor's right-click menu and the ⌘K palette: reformat the
+        /// selection, else the whole console, as one undoable edit (editor;
+        /// `boa_core::sql::format`).
         ReformatSql,
     ]
 );

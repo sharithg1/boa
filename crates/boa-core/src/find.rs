@@ -146,15 +146,16 @@ fn unescape(s: &str) -> String {
 }
 
 /// The match to go to from the caret: the first that starts at or after
-/// `from` (wrapping to the first), or with `back` the last that ends before
-/// `from` (wrapping to the last). None without matches.
+/// `from` (wrapping to the first), or with `back` the last that ends at or
+/// before `from` (wrapping to the last). None without matches.
 pub fn match_from(matches: &[Range<usize>], from: usize, back: bool) -> Option<usize> {
     if matches.is_empty() {
         return None;
     }
     if back {
-        let i = matches.partition_point(|m| m.end < from);
-        // `i` is the first ending at or after `from`: go before it.
+        let i = matches.partition_point(|m| m.end <= from);
+        // `i` is the first ending after `from`: go before it (a match ending
+        // right at `from`, adjacent to the current one, counts).
         Some(if i == 0 { matches.len() - 1 } else { i - 1 })
     } else {
         let i = matches.partition_point(|m| m.start < from);
@@ -340,6 +341,11 @@ mod tests {
         assert_eq!(match_from(&ms, 10, true), Some(0));
         assert_eq!(match_from(&ms, 2, true), Some(2), "wraps");
         assert_eq!(match_from(&[], 5, false), None);
+        // Adjacent matches (`a` in `aaa`): back from the third is the second.
+        let ms = vec![0..1, 1..2, 2..3];
+        assert_eq!(match_from(&ms, 2, true), Some(1));
+        assert_eq!(match_from(&ms, 1, true), Some(0));
+        assert_eq!(match_from(&ms, 0, true), Some(2), "wraps");
     }
 
     #[test]

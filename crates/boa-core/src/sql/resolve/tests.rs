@@ -584,3 +584,119 @@ fn describe_shows_a_columns_type_and_its_table() {
     let def = definition_at(sql, sql.find("o.total").unwrap(), &s, &opts).unwrap();
     assert_eq!(describe(&def.target, &s), None);
 }
+
+// --- scoping (review findings) -------------------------------------------------
+
+fn rename(sql: &str) -> Option<Vec<String>> {
+    let (sql, pos) = caret(sql);
+    let r = rename_ranges(&sql, pos, &schemas(), &ResolveOptions::default())?;
+    Some(texts(&sql, &r))
+}
+
+fn renamed(sql: &str, to: &str) -> String {
+    let (text, pos) = caret(sql);
+    let mut ranges = rename_ranges(&text, pos, &schemas(), &ResolveOptions::default()).unwrap();
+    ranges.reverse();
+    let mut out = text.clone();
+    for r in ranges {
+        out.replace_range(r, to);
+    }
+    out
+}
+
+#[test]
+fn a_ctes_columns_are_not_the_cte() {
+    assert_eq!(
+        renamed("with t| as (select 1 as v) select t.v from t", "renamed"),
+        "with renamed as (select 1 as v) select renamed.v from renamed"
+    );
+    // Go to Declaration on the column still goes to the CTE.
+    assert!(matches!(
+        def("with t as (select 1 as v) select t.v| from t"),
+        Some(Target::Local {
+            kind: LocalKind::Cte,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn an_inner_alias_shadows_an_outer_one() {
+    let sql = "select x.id from users x| where exists (select 1 from orders x where x.total = 1)";
+    assert_eq!(
+        renamed(sql, "u"),
+        "select u.id from users u where exists (select 1 from orders x where x.total = 1)"
+    );
+    // x.total is orders.total, not an unknown column of users.
+    assert_eq!(flagged(&sql.replace('|', "")), Vec::<String>::new());
+    assert_eq!(
+        def("select x.id from users x where exists (select 1 from orders x where x.to|tal = 1)"),
+        column_t("public", "orders", "total")
+    );
+    // An outer alias is still seen from inside (a correlated subquery).
+    assert_eq!(
+        def("select 1 from users u where exists (select 1 from orders o where o.user_id = u.i|d)"),
+        column_t("public", "users", "id")
+    );
+    // A CTE body's alias isn't seen outside it.
+    assert_eq!(
+        def("with c as (select * from orders o) select o.to|tal from c"),
+        None
+    );
+}
+
+#[test]
+fn an_output_alias_is_not_the_column_it_is_made_of() {
+    assert_eq!(
+        renamed("select id as id| from users order by id", "renamed"),
+        "select id as renamed from users order by renamed"
+    );
+    assert_eq!(
+        def("select i|d as id from users order by id"),
+        column_t("public", "users", "id")
+    );
+    // WHERE can't use an output alias: the table's column.
+    assert_eq!(
+        def("select email as id from users where i|d = 1"),
+        column_t("public", "users", "id")
+    );
+    assert_eq!(
+        rename("select total * 2 as t| from orders group by t having t > 1")
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn a_cast_type_is_not_a_name() {
+    assert_eq!(
+        renamed("select cast(id as text), text.id from users text|", "u"),
+        "select cast(id as text), u.id from users u"
+    );
+    assert_eq!(def("select cast(id as te|xt) from users text"), None);
+}
+
+#[test]
+fn snowflake_slash_comments_are_comments() {
+    let sf = vec![schema("PUBLIC", vec![table("ORDERS", &["ID", "TOTAL"])])];
+    let opts = ResolveOptions {
+        default_schema: Some("PUBLIC".into()),
+        search_path: vec!["PUBLIC".into()],
+        dialect: Dialect::Snowflake,
+    };
+    assert_eq!(
+        problems_in(
+            "select * from public.orders // from public.nope",
+            &sf,
+            &opts
+        ),
+        []
+    );
+    assert_eq!(
+        problems_in(r"select 'it\'s' from public.orders", &sf, &opts),
+        []
+    );
+    // In Postgres `//` is no comment (an operator): still checked.
+    assert_eq!(flagged("select 1 // 2 from public.nope"), ["nope"]);
+}

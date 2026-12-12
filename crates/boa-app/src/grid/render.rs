@@ -846,8 +846,17 @@ impl Render for ResultGrid {
         let started = Instant::now();
         self.dev.render_started();
         let (bounds, offset) = self.scroll_state();
+        // A scroll event moves the offset unclamped; the list clamps it only
+        // when it lays out, after the header and the visible columns are
+        // built from it here. Clamp it the same way (content: the rows'
+        // width) or, scrolling on past the right end, the header slides off
+        // its columns and the rows lose theirs for a frame.
+        let max_x = self.page.as_ref().map_or(0., |page| {
+            (page.layout.numbers_width() + page.layout.total() - f32::from(bounds.size.width))
+                .max(0.)
+        });
         self.frame = Frame {
-            scroll_x: (-f32::from(offset.x)).max(0.),
+            scroll_x: (-f32::from(offset.x)).clamp(0., max_x),
             viewport_width: f32::from(bounds.size.width),
             viewport_height: f32::from(bounds.size.height),
         };

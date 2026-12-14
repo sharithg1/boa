@@ -700,3 +700,72 @@ fn snowflake_slash_comments_are_comments() {
     // In Postgres `//` is no comment (an operator): still checked.
     assert_eq!(flagged("select 1 // 2 from public.nope"), ["nope"]);
 }
+
+#[test]
+fn quoted_names_differing_in_case_are_different_aliases() {
+    // `x` and `"X"` are two aliases in Postgres; `x` and `"x"` one.
+    assert_eq!(
+        renamed(
+            r#"select x.id, "X".id from users x| join orders "X" on x.id = "X".id"#,
+            "u"
+        ),
+        r#"select u.id, "X".id from users u join orders "X" on u.id = "X".id"#
+    );
+    assert_eq!(
+        rename(r#"select "x".id from users x|"#).unwrap(),
+        [r#""x""#, "x"]
+    );
+}
+
+#[test]
+fn a_column_wins_over_a_whole_row_alias_of_the_same_name() {
+    // Postgres reads `total` as orders.total, not the row alias.
+    assert_eq!(
+        def("select tot|al from orders total"),
+        column_t("public", "orders", "total")
+    );
+    assert_eq!(
+        rename("select total from orders total|").unwrap(),
+        ["total"]
+    );
+    // A whole-row reference where no column has the name.
+    assert!(matches!(
+        def("select o| from orders o"),
+        Some(Target::Local {
+            kind: LocalKind::Alias,
+            ..
+        })
+    ));
+    // Unknown columns (a table not loaded): it might be one, so nothing.
+    assert_eq!(def("select o| from nowhere o"), None);
+}
+
+#[test]
+fn escape_strings_and_nested_comments_hide_their_contents() {
+    assert_eq!(
+        renamed(r"select E'it\'s x \'done', x.id from users x|", "u"),
+        r"select E'it\'s x \'done', u.id from users u"
+    );
+    assert_eq!(
+        renamed(
+            "select /* outer /* inner */ from orders x */ x.id from users x|",
+            "u"
+        ),
+        "select /* outer /* inner */ from orders x */ u.id from users u"
+    );
+    assert_eq!(
+        flagged("select 1 /* a /* b */ from public.nope */ from users"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_nested_with_shadows_an_outer_cte() {
+    let sql = "with t| as (select 1 as v) select t.v from t \
+               where exists (with t as (select 2 as v) select 1 from t where t.v = 2)";
+    assert_eq!(
+        renamed(sql, "r"),
+        "with r as (select 1 as v) select r.v from r \
+         where exists (with t as (select 2 as v) select 1 from t where t.v = 2)"
+    );
+}

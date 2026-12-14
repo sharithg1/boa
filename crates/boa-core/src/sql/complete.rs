@@ -145,7 +145,8 @@ pub(super) fn lex(sql: &str) -> Vec<Tok<'_>> {
     lex_in(sql, Dialect::Postgres)
 }
 
-/// [`lex`] in `dialect`: Snowflake's `//` comments and `\'` escapes.
+/// [`lex`] in `dialect`: Snowflake's `//` comments and `\'` escapes,
+/// Postgres's nested block comments.
 pub(super) fn lex_in(sql: &str, dialect: Dialect) -> Vec<Tok<'_>> {
     let b = sql.as_bytes();
     let n = b.len();
@@ -176,17 +177,31 @@ pub(super) fn lex_in(sql: &str, dialect: Dialect) -> Vec<Tok<'_>> {
             continue;
         }
         if c == b'/' && next == b'*' {
-            let e = sql[i + 2..].find("*/");
-            let j = e.map_or(n, |e| i + 2 + e + 2);
-            add(&mut out, TokType::Comment, i, j, e.is_none());
+            // Postgres nests them (`/* a /* b */ c */`); Snowflake doesn't.
+            let nests = !dialect.is_snowflake();
+            let (mut j, mut depth) = (i + 2, 1);
+            while j < n && depth > 0 {
+                if b[j] == b'*' && at(j + 1) == b'/' {
+                    depth -= 1;
+                    j += 2;
+                } else if nests && b[j] == b'/' && at(j + 1) == b'*' {
+                    depth += 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            add(&mut out, TokType::Comment, i, j, depth > 0);
             i = j;
             continue;
         }
         if c == b'\'' || (matches!(c, b'e' | b'E' | b'n' | b'N') && next == b'\'') {
             let mut j = if c == b'\'' { i + 1 } else { i + 2 };
             let mut closed = false;
+            // Postgres E'…' strings and every Snowflake string read `\'`.
+            let escapes = dialect.backslash_strings() || matches!(c, b'e' | b'E');
             while j < n {
-                if b[j] == b'\\' && dialect.backslash_strings() {
+                if b[j] == b'\\' && escapes {
                     j += 2;
                 } else if b[j] == b'\'' {
                     if at(j + 1) == b'\'' {

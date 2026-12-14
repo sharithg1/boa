@@ -71,15 +71,23 @@ impl Finder {
         !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
     }
 
-    /// The matches in `text`, in order, none empty (at most [`MAX_MATCHES`]).
+    /// The matches in `text`, in order, none empty (at most [`MAX_MATCHES`]:
+    /// the ones highlighted and counted).
     pub fn matches(&self, text: &str) -> Vec<Range<usize>> {
+        self.iter(text).take(MAX_MATCHES).collect()
+    }
+
+    /// Every match in `text`, uncapped (Replace All).
+    pub fn all_matches(&self, text: &str) -> Vec<Range<usize>> {
+        self.iter(text).collect()
+    }
+
+    fn iter<'t>(&'t self, text: &'t str) -> impl Iterator<Item = Range<usize>> + 't {
         self.re
             .find_iter(text)
             .map(|m| m.range())
             .filter(|m| !m.is_empty())
-            .filter(|m| !self.opts.whole_word || Self::whole_word_at(text, m))
-            .take(MAX_MATCHES)
-            .collect()
+            .filter(move |m| !self.opts.whole_word || Self::whole_word_at(text, m))
     }
 
     /// What replaces the match at `m` (a range [`Self::matches`] returned).
@@ -328,6 +336,19 @@ mod tests {
         let mut out = text.to_owned();
         out.replace_range(range, &new);
         assert_eq!(out, "1a 2b 3c");
+    }
+
+    #[test]
+    fn replace_all_sees_past_the_highlight_cap() {
+        let text = "a".repeat(MAX_MATCHES + 1);
+        let f = Finder::new("a", FindOptions::default()).unwrap().unwrap();
+        assert_eq!(f.matches(&text).len(), MAX_MATCHES);
+        let all = f.all_matches(&text);
+        assert_eq!(all.len(), MAX_MATCHES + 1);
+        let (range, new) = f.replace_all(&text, &all, "b").unwrap();
+        let mut out = text.clone();
+        out.replace_range(range, &new);
+        assert_eq!(out, "b".repeat(MAX_MATCHES + 1));
     }
 
     #[test]

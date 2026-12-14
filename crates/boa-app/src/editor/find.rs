@@ -338,8 +338,10 @@ impl SqlEditor {
             return;
         };
         let with = find.replacement.read(cx).value();
-        let count = find.matches.len();
-        let Some((range, new)) = finder.replace_all(&text, &find.matches, &with) else {
+        // Every match, not just the ones highlighted (capped).
+        let matches = finder.all_matches(&text);
+        let count = matches.len();
+        let Some((range, new)) = finder.replace_all(&text, &matches, &with) else {
             return;
         };
         let caret = range.start + new.len();

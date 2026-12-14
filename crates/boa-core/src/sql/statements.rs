@@ -5,9 +5,9 @@
 //! statement are recorded too, so ⌘↵ can offer "the whole statement or this
 //! subquery". All offsets are bytes.
 
-use super::chars::{char_at, char_before, is_space, skip_space};
+use super::chars::{char_at, char_before, is_ident, is_space, skip_space};
 use super::dialect::Dialect;
-use super::tokenize::dollar_tag;
+use super::tokenize::{block_comment_end, dollar_tag};
 
 /// A byte range of the script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -91,13 +91,19 @@ pub fn split_statements_in(sql: &str, dialect: Dialect) -> Vec<Statement> {
         if (c == b'-' && next == b'-') || (c == b'/' && next == b'/' && dialect.slash_comments()) {
             i = b[i..].iter().position(|&x| x == b'\n').map_or(n, |p| i + p);
         } else if c == b'/' && next == b'*' {
-            i = sql[i + 2..].find("*/").map_or(n, |e| i + 2 + e + 2);
+            i = block_comment_end(b, i, dialect.nested_comments());
         } else if c == b'\'' || c == b'"' || c == b'`' {
             let mut j = i + 1;
-            let backslash = c == b'\'' && dialect.backslash_strings();
+            // Snowflake strings and Postgres E'…' ones (an `E` starting a
+            // word, as the tokenizer reads it) escape with `\`.
+            let e_prefix = i > 0
+                && matches!(b[i - 1], b'E' | b'e')
+                && !char_before(sql, i - 1).is_some_and(is_ident);
+            let backslash = c == b'\'' && (dialect.backslash_strings() || e_prefix);
             while j < n {
                 if backslash && b[j] == b'\\' {
-                    j += 2;
+                    // An unfinished `E'\` ends the text: stop there.
+                    j = (j + 2).min(n);
                 } else if b[j] == c {
                     if at(j + 1) == c {
                         j += 2;
@@ -451,5 +457,20 @@ GROUP BY 1;
         assert_eq!(parts[2], "select 3");
         // Postgres: `\'` ends the string, so `b'` opens one to the end.
         assert_eq!(split_statements(sql).len(), 2);
+        // …except in an E'…' string.
+        let sql = "select E'a\\';b', e'\\'' ; select 2; select typeE'x\\'; select 4";
+        let parts: Vec<&str> = split_statements(sql)
+            .iter()
+            .map(|s| &sql[s.from..s.to])
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                "select E'a\\';b', e'\\''",
+                "select 2",
+                "select typeE'x\\'",
+                "select 4"
+            ]
+        );
     }
 }

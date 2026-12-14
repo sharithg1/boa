@@ -1,7 +1,7 @@
 //! SQL language logic for the console editor: a tokenizer for highlighting
 //! ([`tokenize`]), statement splitting and the statement under the caret
-//! ([`statements`]), schema-aware completion ([`complete`]) and the write
-//! guard rails ([`guard`]). No parser, no I/O, no UI: plain functions over
+//! ([`statements`]), schema-aware completion ([`complete`]), the write
+//! guard rails ([`guard`]) and Reformat SQL ([`format`]). No parser, no I/O, no UI: plain functions over
 //! `&str`, ported from the Tauri app's `ui/src/lib/{sql,statements,complete,guard}.ts`.
 //!
 //! # Offsets
@@ -22,6 +22,7 @@
 mod chars;
 pub mod complete;
 pub mod dialect;
+pub mod format;
 pub mod guard;
 pub mod statements;
 pub mod tokenize;
@@ -33,6 +34,7 @@ pub use complete::{
     CompleteOptions, Completion, CompletionKind, CompletionResult, complete, match_tier,
 };
 pub use dialect::Dialect;
+pub use format::{FormatOptions, KeywordCase, format_sql, format_with_caret};
 pub use guard::{
     ConfirmOptions, Risk, RiskKind, destructive_risks, destructive_risks_in, needs_confirm,
     read_only_escape, snowflake_opens_tx, snowflake_write,

@@ -356,8 +356,26 @@ pub fn tokenize_into_in(
         out,
         last_blank: false,
         dialect,
+        fine: false,
     };
     t.run(catalog);
+}
+
+/// [`tokenize_in`] without a catalog, for the formatter: plain runs are not
+/// merged except blanks, so every word, quoted name and `(` `)` `,` `;` is a
+/// token of its own. Operator runs still merge (`::`, `->>`), exactly as in
+/// highlighting, so the two read the SQL the same way.
+pub(crate) fn tokenize_fine(sql: &str, dialect: Dialect) -> Vec<Token> {
+    let mut out = Vec::new();
+    let mut t = Tokenizer {
+        sql,
+        out: &mut out,
+        last_blank: false,
+        dialect,
+        fine: true,
+    };
+    t.run(None);
+    out
 }
 
 struct Tokenizer<'a, 'o> {
@@ -366,11 +384,17 @@ struct Tokenizer<'a, 'o> {
     /// The last token is a plain run of blanks only.
     last_blank: bool,
     dialect: Dialect,
+    /// Merge only blank plain runs (and operators): [`tokenize_fine`].
+    fine: bool,
 }
 
 impl Tokenizer<'_, '_> {
     fn push(&mut self, kind: TokenKind, start: usize, end: usize) {
-        let mergeable = matches!(kind, TokenKind::Plain | TokenKind::Operator);
+        let mergeable = match kind {
+            TokenKind::Operator => true,
+            TokenKind::Plain => !self.fine || (self.last_blank && is_blank(&self.sql[start..end])),
+            _ => false,
+        };
         if let Some(last) = self.out.last_mut()
             && mergeable
             && last.kind == kind
@@ -416,18 +440,25 @@ impl Tokenizer<'_, '_> {
             }
             // /* block comment */ (unterminated: to the end)
             if c == b'/' && next == b'*' {
-                let j = sql[i + 2..].find("*/").map_or(n, |e| i + 2 + e + 2);
+                let j = block_comment_end(b, i, self.dialect.nested_comments());
                 self.push(TokenKind::Comment, i, j);
                 i = j;
                 continue;
             }
             // 'string' with '' escapes; E'…' and N'…' prefixes stay with the string.
-            if c == b'\'' || (matches!(c, b'E' | b'e' | b'N' | b'n') && next == b'\'') {
+            // E'…' (and every Snowflake string) also reads `\` as an escape. A
+            // prefix starts a word: not after `$1` or `$$` (statement splitting
+            // reads it the same way).
+            let prefix = matches!(c, b'E' | b'e' | b'N' | b'n')
+                && next == b'\''
+                && !char_before(sql, i).is_some_and(is_ident);
+            if c == b'\'' || prefix {
                 let mut j = if c == b'\'' { i + 1 } else { i + 2 };
-                let backslash = self.dialect.backslash_strings();
+                let backslash = self.dialect.backslash_strings() || matches!(c, b'E' | b'e');
                 while j < n {
                     if backslash && b[j] == b'\\' {
-                        j += 2;
+                        // An unfinished `E'\` ends the text: stop there.
+                        j = (j + 2).min(n);
                     } else if b[j] == b'\'' {
                         if at(j + 1) == b'\'' {
                             j += 2;
@@ -494,9 +525,10 @@ impl Tokenizer<'_, '_> {
             }
             // numbers: 12, 1.5, .5, 1e10, 0x1f
             if c.is_ascii_digit() || (c == b'.' && next.is_ascii_digit()) {
-                let j = i + number_len(&b[i..]);
                 // Part of an identifier like t1? Then it is plain text.
-                let kind = if char_before(sql, i).is_some_and(is_ident) {
+                let in_word = char_before(sql, i).is_some_and(is_ident);
+                let j = i + number_len(&b[i..], !in_word);
+                let kind = if in_word {
                     TokenKind::Plain
                 } else {
                     TokenKind::Number
@@ -577,19 +609,51 @@ fn find_byte(b: &[u8], from: usize, needle: u8) -> Option<usize> {
 }
 
 /// `$tag$` at `i` (`/^\$[A-Za-z_]*\$/`): the byte index after it.
+/// End of the `/* block comment */` at `i` (the text's end when it isn't
+/// closed). With `nested` (Postgres), `/* a /* b */ c */` is one comment.
+pub(crate) fn block_comment_end(b: &[u8], i: usize, nested: bool) -> usize {
+    let mut depth = 1;
+    let mut j = i + 2;
+    while j < b.len() {
+        let next = b.get(j + 1).copied();
+        if b[j] == b'*' && next == Some(b'/') {
+            depth -= 1;
+            j += 2;
+            if depth == 0 {
+                return j;
+            }
+        } else if nested && b[j] == b'/' && next == Some(b'*') {
+            depth += 1;
+            j += 2;
+        } else {
+            j += 1;
+        }
+    }
+    b.len()
+}
+
 pub(crate) fn dollar_tag(b: &[u8], i: usize) -> Option<usize> {
     if b.get(i) != Some(&b'$') {
         return None;
     }
+    // Postgres's `dolq_start` / `dolq_cont`: a letter, `_` or a non-ASCII
+    // byte, then digits too (`$fn1$`); `$1` stays a parameter.
+    let start = |c: u8| c.is_ascii_alphabetic() || c == b'_' || c >= 0x80;
     let mut j = i + 1;
-    while j < b.len() && (b[j].is_ascii_alphabetic() || b[j] == b'_') {
+    if j < b.len() && start(b[j]) {
         j += 1;
+        while j < b.len() && (start(b[j]) || b[j].is_ascii_digit()) {
+            j += 1;
+        }
     }
     (b.get(j) == Some(&b'$')).then_some(j + 1)
 }
 
-/// Length of `/^(0x[0-9a-f]+|\d*\.?\d+(e[+-]?\d+)?)/i` at the start of `b`.
-fn number_len(b: &[u8]) -> usize {
+/// Length of `/^(0x[0-9a-f]+|\d*\.?\d+(e[+-]?\d+)?)/i` at the start of `b`,
+/// `_` between digits included (`1_000`, Postgres 16);
+/// with `whole`, also of `\d+\.` (`1.`, `1.e-2`; not before `..`), which
+/// Postgres reads as one number. Not for digits inside a word (`t1.col`).
+fn number_len(b: &[u8], whole: bool) -> usize {
     let at = |k: usize| b.get(k).copied().unwrap_or(0);
     if at(0) == b'0' && matches!(at(1), b'x' | b'X') && at(2).is_ascii_hexdigit() {
         let mut j = 3;
@@ -599,7 +663,9 @@ fn number_len(b: &[u8]) -> usize {
         return j;
     }
     let digits = |mut j: usize| {
-        while at(j).is_ascii_digit() {
+        while at(j).is_ascii_digit()
+            || (at(j) == b'_' && j > 0 && at(j - 1).is_ascii_digit() && at(j + 1).is_ascii_digit())
+        {
             j += 1;
         }
         j
@@ -607,6 +673,8 @@ fn number_len(b: &[u8]) -> usize {
     let a = digits(0);
     let mut j = if at(a) == b'.' && at(a + 1).is_ascii_digit() {
         digits(a + 1)
+    } else if whole && a > 0 && at(a) == b'.' && at(a + 1) != b'.' {
+        a + 1
     } else {
         a
     };
@@ -871,15 +939,10 @@ mod tests {
             assert_covers(s);
         }
         assert_eq!(kinds("$q$ a $q$ b"), ["string:$q$ a $q$", "plain:b"]);
+        // `12.` is one number in Postgres.
         assert_eq!(
             kinds("0x1F 1.5e+3 .5 12."),
-            [
-                "number:0x1F",
-                "number:1.5e+3",
-                "number:.5",
-                "number:12",
-                "operator:."
-            ]
+            ["number:0x1F", "number:1.5e+3", "number:.5", "number:12."]
         );
     }
 
@@ -937,8 +1000,59 @@ mod tests {
             sf_kinds("where a = :p"),
             ["keyword:where", "plain:a", "operator:=", "param::p"]
         );
-        // Postgres keeps its own reading.
+        // Postgres keeps its own reading; only its E'…' strings escape with `\`.
         assert_eq!(kinds("// x"), ["operator://", "plain:x"]);
+        assert_eq!(
+            kinds(r"E'it\'s' 'a\' x"),
+            [r"string:E'it\'s'", r"string:'a\'", "plain:x"]
+        );
+        assert_eq!(kinds(r"$1E'\'"), ["param:$1", "plain:E", r"string:'\'"]);
+    }
+
+    #[test]
+    fn literals_postgres_reads_as_one_token_stay_one() {
+        // An unfinished E'\ ends at the end of the text (it used to run past).
+        assert_eq!(kinds(r"select E'\"), ["keyword:select", r"string:E'\"]);
+        assert_eq!(sf_kinds(r"select '\"), ["keyword:select", r"string:'\"]);
+        assert_eq!(crate::sql::split_statements(r"select E'\").len(), 1);
+        // Dollar tags with digits (and non-ASCII letters); `$1` stays a parameter.
+        assert_eq!(
+            kinds("$fn1$ a $fn1$ $é2$ b $é2$ $1"),
+            ["string:$fn1$ a $fn1$", "string:$é2$ b $é2$", "param:$1"]
+        );
+        assert_eq!(
+            crate::sql::split_statements("select $f1$;$f1$; select 2").len(),
+            2
+        );
+        // Postgres nests block comments; Snowflake ends at the first `*/`.
+        assert_eq!(
+            kinds("/* a /* b */ c */ x"),
+            ["comment:/* a /* b */ c */", "plain:x"]
+        );
+        assert_eq!(kinds("/* a /* b */ x"), ["comment:/* a /* b */ x"]);
+        assert_eq!(sf_kinds("/* a /* b */ c")[0], "comment:/* a /* b */");
+        assert_eq!(
+            crate::sql::split_statements("select 1 /* a /* b */ ; */; select 2").len(),
+            2
+        );
+        // `_` between digits (Postgres 16), through to the exponent.
+        assert_eq!(
+            kinds("1_000e-2 1_000.5_0"),
+            ["number:1_000e-2", "number:1_000.5_0"]
+        );
+        // `1.` and `1.e-2` are whole numbers; a word's digits keep their dot.
+        assert_eq!(
+            kinds("1.e-2 1.E+2 1. .5 t1.c"),
+            [
+                "number:1.e-2",
+                "number:1.E+2",
+                "number:1.",
+                "number:.5",
+                "plain:t1",
+                "operator:.",
+                "plain:c"
+            ]
+        );
         assert_eq!(kinds("x :p"), ["plain:x", "param::p"]);
         assert_eq!(kinds("variant"), ["plain:variant"]);
         assert_eq!(sf_kinds("variant"), ["type:variant"]);

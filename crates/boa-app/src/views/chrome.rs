@@ -70,6 +70,7 @@ pub const USED_ICONS: &[IconName] = &[
     IconName::SquareTerminal,
     IconName::Table2,
     IconName::Tag,
+    IconName::TextAlignStart,
     IconName::TextInitial,
     IconName::Trash,
     IconName::TriangleAlert,

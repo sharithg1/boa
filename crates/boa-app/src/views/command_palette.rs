@@ -77,6 +77,8 @@ pub enum ActionKind {
     WhatsNew,
     /// EXPLAIN / EXPLAIN ANALYZE of the active console's statement (⌘⇧E / ⌘⌥⇧E).
     Explain(ExplainMode),
+    /// Reformats the active console (⌥⌘L).
+    ReformatSql,
 }
 
 /// A command listed after the tables (CommandPalette.tsx `ACTIONS`).
@@ -90,7 +92,7 @@ pub struct PaletteAction {
 }
 
 /// The palette's commands.
-pub const ACTIONS: [PaletteAction; 5] = [
+pub const ACTIONS: [PaletteAction; 6] = [
     PaletteAction {
         id: "history",
         label: "Query History",
@@ -152,6 +154,15 @@ pub const ACTIONS: [PaletteAction; 5] = [
             "statement",
         ],
         kind: ActionKind::Explain(ExplainMode::Analyze),
+    },
+    PaletteAction {
+        id: "reformat",
+        label: "Reformat SQL",
+        keys: "⌥⌘L",
+        words: &[
+            "reformat", "format", "sql", "code", "beautify", "pretty", "indent", "tidy",
+        ],
+        kind: ActionKind::ReformatSql,
     },
 ];
 
@@ -562,6 +573,7 @@ impl CommandPalette {
                 ActionKind::ColorTheme => crate::app::open_theme_picker(cx),
                 ActionKind::WhatsNew => crate::app::show_whats_new(cx),
                 ActionKind::Explain(_) => {}
+                ActionKind::ReformatSql => crate::app::reformat_console(cx),
             },
         }
     }
@@ -716,6 +728,7 @@ impl CommandPalette {
             ActionKind::ColorTheme => gpui_component::Icon::new(IconName::Palette),
             ActionKind::WhatsNew => gpui_component::Icon::new(IconName::Info),
             ActionKind::Explain(_) => gpui_component::Icon::new(IconName::ListTree),
+            ActionKind::ReformatSql => gpui_component::Icon::new(IconName::TextAlignStart),
         };
         Self::row_shell(i, selected, p, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.choose(Choice::Action(a), cx)))
@@ -1144,6 +1157,9 @@ mod tests {
         assert_eq!(match_actions("color theme")[0].label, "Color Theme…");
         assert_eq!(match_actions("theme").len(), 1);
         assert_eq!(match_actions("hist").len(), 1, "not the theme");
+        assert_eq!(match_actions("format")[0].label, "Reformat SQL");
+        assert_eq!(match_actions("reformat sql").len(), 1);
+        assert_eq!(match_actions("beautify")[0].keys, "⌥⌘L");
     }
 
     #[test]
@@ -1340,6 +1356,43 @@ mod window_tests {
             vcx.update(|_, cx| root.read(cx).query_history().is_some()),
             "⏎ runs the action"
         );
+    }
+
+    #[gpui::test]
+    fn reformat_sql_runs_from_the_palette_and_the_toolbar(cx: &mut TestAppContext) {
+        let dir = TempDir::new("palette-reformat");
+        init(cx, dir.path());
+        let (root, mut vcx) = open_main(cx);
+        let editor = vcx
+            .update(|_, cx| root.read(cx).workspace().read(cx).editor(cx))
+            .expect("the console is shown");
+        let text =
+            |vcx: &mut VisualTestContext| vcx.update(|_, cx| editor.read(cx).text(cx).to_string());
+        let formatted = boa_core::sql::format_sql(crate::editor::SAMPLE_SQL, &Default::default());
+        assert_ne!(formatted, crate::editor::SAMPLE_SQL);
+        vcx.simulate_keystrokes("cmd-k");
+        vcx.simulate_input("reformat");
+        assert_eq!(listed(&root, &mut vcx), ["Reformat SQL"]);
+        vcx.simulate_keystrokes("enter");
+        vcx.run_until_parked();
+        assert!(palette(&root, &mut vcx).is_none());
+        assert_eq!(
+            text(&mut vcx),
+            formatted,
+            "the active console is reformatted"
+        );
+        // ⌘Z, then the toolbar's button.
+        vcx.simulate_keystrokes("cmd-z");
+        vcx.run_until_parked();
+        assert_eq!(text(&mut vcx), crate::editor::SAMPLE_SQL);
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let button = vcx
+            .debug_bounds("console-reformat")
+            .expect("the toolbar shows Reformat");
+        vcx.simulate_click(button.center(), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(text(&mut vcx), formatted);
     }
 
     #[gpui::test]

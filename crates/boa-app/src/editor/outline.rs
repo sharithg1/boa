@@ -3,8 +3,9 @@
 //! to the text area, which starts exactly at column 0, so a frame's left edge
 //! landed under the caret (or was cut off). Ours sits 3 px left of the text,
 //! in the gap after the gutter's divider, so the caret at the start of a
-//! statement is inside it, and it steps line by line around the text like
-//! the Tauri app's (lib/statements.ts `rangePath`).
+//! statement is inside it. Its shape is DataGrip's: one box as wide as the
+//! statement's widest line, notched where the statement starts mid-line and
+//! where its last line ends short (`outline_points`).
 
 use std::ops::Range;
 
@@ -91,32 +92,54 @@ pub(crate) fn rows(state: &EditorState, range: &Range<usize>) -> Option<(Vec<Row
     Some((rows, text_left))
 }
 
-/// The closed, stepped outline around consecutive rows (each padded).
+/// The closed outline around consecutive rows (each padded), DataGrip's
+/// shape: one box as wide as the widest row, notched only where the
+/// statement starts mid-line (top left) and where its last line ends short
+/// of that width (bottom right). Rows between don't step, so a long query
+/// isn't boxed line by line.
 pub(crate) fn outline_points(rows: &[Row]) -> Vec<Point<Pixels>> {
     let Some((first, last)) = rows.first().zip(rows.last()) else {
         return Vec::new();
     };
-    let l = |r: &Row| r.left - LEFT_PAD;
-    let r = |r: &Row| r.right + RIGHT_PAD;
-    let mut points = Vec::with_capacity(rows.len() * 4 + 2);
-    // Down the right side.
-    points.push(point(l(first), first.top));
-    points.push(point(r(first), first.top));
-    for pair in rows.windows(2) {
-        let (cur, next) = (&pair[0], &pair[1]);
-        points.push(point(r(cur), cur.bottom));
-        points.push(point(r(next), cur.bottom));
+    let start = first.left - LEFT_PAD;
+    // Column 0: every row but the first starts there.
+    let left = rows.get(1).map_or(start, |r| r.left - LEFT_PAD);
+    let right = rows.iter().map(|r| r.right).fold(first.right, Pixels::max) + RIGHT_PAD;
+    let end = last.right + RIGHT_PAD;
+    let points = [
+        point(start, first.top),
+        point(right, first.top),
+        point(right, last.top),
+        point(end, last.top),
+        point(end, last.bottom),
+        point(left, last.bottom),
+        point(left, first.bottom),
+        point(start, first.bottom),
+    ];
+    corners(&points)
+}
+
+/// The polygon's corners: `points` without repeats or points midway along
+/// a straight edge (from the notches a shape doesn't have).
+fn corners(points: &[Point<Pixels>]) -> Vec<Point<Pixels>> {
+    let mut pts: Vec<Point<Pixels>> = points.to_vec();
+    pts.dedup();
+    while pts.len() > 1 && pts.first() == pts.last() {
+        pts.pop();
     }
-    points.push(point(r(last), last.bottom));
-    // Back up the left side.
-    points.push(point(l(last), last.bottom));
-    for pair in rows.windows(2).rev() {
-        let (prev, cur) = (&pair[0], &pair[1]);
-        points.push(point(l(cur), cur.top));
-        points.push(point(l(prev), cur.top));
+    loop {
+        let n = pts.len();
+        let straight = (0..n).find(|&i| {
+            let (a, b, c) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+            (a.x == b.x && b.x == c.x) || (a.y == b.y && b.y == c.y)
+        });
+        match straight {
+            Some(i) if n > 4 => {
+                pts.remove(i);
+            }
+            _ => return pts,
+        }
     }
-    points.dedup();
-    points
 }
 
 /// A 1 px stroke on whole device pixels (as the library snaps its frames).
@@ -199,25 +222,71 @@ mod tests {
     }
 
     #[test]
-    fn lines_of_different_widths_step_on_both_sides() {
-        // A statement starting mid-line, then a longer and a shorter line.
-        let pts = outline_points(&[row(30., 50., 0.), row(10., 70., 1.), row(10., 40., 2.)]);
+    fn the_box_is_as_wide_as_the_widest_line_with_the_last_line_notched() {
+        // DataGrip: `select id,` / `       name` / `from users`: the first
+        // line reaches `name`'s end, the last stops at its own.
+        let pts = outline_points(&[row(10., 50., 0.), row(10., 70., 1.), row(10., 40., 2.)]);
+        let l = |x: f32| px(x - LEFT_PAD.as_f32());
+        let r = |x: f32| px(x + RIGHT_PAD.as_f32());
+        assert_eq!(
+            pts,
+            vec![
+                point(l(10.), px(0.)),
+                point(r(70.), px(0.)),
+                point(r(70.), px(20.)),
+                point(r(40.), px(20.)),
+                point(r(40.), px(30.)),
+                point(l(10.), px(30.)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_statement_starting_mid_line_is_notched_top_left() {
+        // `select 1; select a,` / `   b from t`: the last line is widest.
+        let pts = outline_points(&[row(30., 50., 0.), row(10., 70., 1.)]);
         let l = |x: f32| px(x - LEFT_PAD.as_f32());
         let r = |x: f32| px(x + RIGHT_PAD.as_f32());
         assert_eq!(
             pts,
             vec![
                 point(l(30.), px(0.)),
-                point(r(50.), px(0.)),
-                point(r(50.), px(10.)),
-                point(r(70.), px(10.)),
+                point(r(70.), px(0.)),
                 point(r(70.), px(20.)),
-                point(r(40.), px(20.)),
-                point(r(40.), px(30.)),
-                point(l(10.), px(30.)),
                 point(l(10.), px(20.)),
                 point(l(10.), px(10.)),
                 point(l(30.), px(10.)),
+            ]
+        );
+    }
+
+    #[test]
+    fn both_notches_and_none() {
+        let l = |x: f32| px(x - LEFT_PAD.as_f32());
+        let r = |x: f32| px(x + RIGHT_PAD.as_f32());
+        let pts = outline_points(&[row(30., 50., 0.), row(10., 90., 1.), row(10., 40., 2.)]);
+        assert_eq!(
+            pts,
+            vec![
+                point(l(30.), px(0.)),
+                point(r(90.), px(0.)),
+                point(r(90.), px(20.)),
+                point(r(40.), px(20.)),
+                point(r(40.), px(30.)),
+                point(l(10.), px(30.)),
+                point(l(10.), px(10.)),
+                point(l(30.), px(10.)),
+            ]
+        );
+        // Starting at column 0 and ending on the widest line: a plain box.
+        let pts = outline_points(&[row(10., 50., 0.), row(10., 30., 1.), row(10., 60., 2.)]);
+        assert_eq!(
+            pts,
+            vec![
+                point(l(10.), px(0.)),
+                point(r(60.), px(0.)),
+                point(r(60.), px(30.)),
+                point(l(10.), px(30.)),
             ]
         );
     }

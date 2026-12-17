@@ -23,6 +23,7 @@ New shows it again).
 
 ### Fixed
 
+- The outline around the statement under the caret is one box, as in DataGrip, instead of stepping in and out with every line, so long queries stay easy to read.
 - Highlighting and statement splitting read a backslash inside a Postgres E'…' string as an escape, so E'it\'s' no longer runs on past its closing quote.
 - Dollar-quoted strings whose tag has a digit, such as $fn1$, are highlighted as strings and no longer split into statements at a semicolon inside them.
 - In PostgreSQL consoles, a block comment nested inside another (/* a /* b */ c */) is read as one comment, so quotes inside it no longer start a string, and numbers with _ between digits (1_000e-2) are highlighted as one number.

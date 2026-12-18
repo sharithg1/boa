@@ -769,3 +769,129 @@ fn a_nested_with_shadows_an_outer_cte() {
          where exists (with t as (select 2 as v) select 1 from t where t.v = 2)"
     );
 }
+
+// --- query scopes: set operations, CTE bodies, shadowing ---------------------
+
+/// What renaming the name at `|` to `zz` gives; None when it is declined.
+fn renamed_zz(sql: &str) -> Option<String> {
+    let (text, pos) = caret(sql);
+    let ranges = rename_ranges(&text, pos, &schemas(), &ResolveOptions::default())?;
+    let mut out = text;
+    for r in ranges.into_iter().rev() {
+        out.replace_range(r, "zz");
+    }
+    Some(out)
+}
+
+/// Each renames to exactly this (None: declined, nothing edited).
+fn assert_renames(cases: &[(&str, Option<&str>)]) {
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(sql, want)| {
+            let got = renamed_zz(sql);
+            (got.as_deref() != *want).then(|| format!("{sql}\n   got {got:?}\n  want {want:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+#[test]
+fn rename_follows_sql_scopes() {
+    assert_renames(&[
+        // 1. `x.*` is a use of x.
+        (
+            "with c as (select 1 as v) select x.* from c x|",
+            Some("with c as (select 1 as v) select zz.* from c zz"),
+        ),
+        (
+            "select total.* from orders total|",
+            Some("select zz.* from orders zz"),
+        ),
+        // 2. An output read through its CTE: not followed, so declined.
+        ("with c as (select 1 as v|) select c.v from c", None),
+        ("with c as (select 1 as v|) select v from c", None),
+        // 3. Each branch of a set operation has its own aliases.
+        (
+            "select x.id from users x| union all select x.id from orders x",
+            Some("select zz.id from users zz union all select x.id from orders x"),
+        ),
+        (
+            "select x.id from users x union all select x.id from orders x|",
+            Some("select x.id from users x union all select zz.id from orders zz"),
+        ),
+        // 4. A nonrecursive CTE isn't visible in its own body.
+        (
+            "with users| as (select id from users) select * from users",
+            Some("with zz as (select id from users) select * from zz"),
+        ),
+        (
+            "with recursive t| as (select 1 union all select 1 from t) select * from t",
+            Some("with recursive zz as (select 1 union all select 1 from zz) select * from zz"),
+        ),
+        // 5. Parentheses around an ORDER BY / GROUP BY item.
+        (
+            "select 1 as v| order by (v)",
+            Some("select 1 as zz order by (zz)"),
+        ),
+        (
+            "select 1 as v| group by ((v))",
+            Some("select 1 as zz group by ((zz))"),
+        ),
+        // 6. A named argument's label.
+        (
+            "select make_interval(days => 1), days.id from orders days|",
+            Some("select make_interval(days => 1), zz.id from orders zz"),
+        ),
+        (
+            "select f(days := 1), days.id from orders days|",
+            Some("select f(days := 1), zz.id from orders zz"),
+        ),
+    ]);
+}
+
+#[test]
+fn rename_stops_at_other_scopes_or_declines() {
+    assert_renames(&[
+        // A derived table's alias shadows too (never the outer x).
+        (
+            "select x.id from users x| where exists (select 1 from (select 1 as id) x where x.id = 1)",
+            Some(
+                "select zz.id from users zz where exists (select 1 from (select 1 as id) x where x.id = 1)",
+            ),
+        ),
+        // ORDER BY an expression reads input columns, not outputs.
+        (
+            "select id + 1 as total| from orders order by total + 1",
+            Some("select id + 1 as zz from orders order by total + 1"),
+        ),
+        // ORDER BY after a UNION names the first branch's outputs.
+        (
+            "select 1 as v| union select 2 as v order by v",
+            Some("select 1 as zz union select 2 as v order by zz"),
+        ),
+        // USING joins on the CTE's output.
+        (
+            "with c as (select 1 as id|) select 1 from c join orders using (id)",
+            None,
+        ),
+        // A schema-qualified table isn't the CTE of the same name.
+        (
+            "with users| as (select 1 as v) select users.id from public.users",
+            Some("with zz as (select 1 as v) select users.id from public.users"),
+        ),
+    ]);
+}
+
+#[test]
+fn warnings_respect_branches_and_shadowing() {
+    let wrong: Vec<_> = [
+        "select x.id from users x union all select x.total from orders x",
+        "select x.id from users x where exists (select 1 from (select 1 as foo) x where x.foo = 1)",
+        "select x.id from users x where exists (select 1 from generate_series(1, 3) x where x.foo = 1)",
+        "with users as (select id as foo from users) select users.foo from users",
+    ]
+    .into_iter()
+    .filter(|sql| !flagged(sql).is_empty())
+    .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

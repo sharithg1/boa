@@ -23,12 +23,12 @@
 //!
 //! Offsets are bytes, as everywhere in [`crate::sql`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use super::complete::{
-    Catalog, Cte, Ref, Tok, TokType, enclosing_parens, get, is_name, is_name_or_word, is_punct,
-    is_word, lex_in, scope,
+    Catalog, Cte, Ref, Tok, TokType, closing_paren, enclosing_parens, find_table, get, is_name,
+    is_name_or_word, is_punct, is_word, lex_in, scope,
 };
 use super::dialect::Dialect;
 use crate::model::{Schema, Table, TableKind};
@@ -222,6 +222,54 @@ fn is_cast_type(toks: &[Tok<'_>], parens: &[Option<usize>], k: usize) -> bool {
         && parens[k].is_some_and(|p| is_word(get(toks, p as isize - 1), &["cast", "try_cast"]))
 }
 
+/// The query a token belongs to: the parenthesis around it (None: the
+/// statement itself) and which branch of its UNION / INTERSECT / EXCEPT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scope {
+    paren: Option<usize>,
+    branch: usize,
+}
+
+/// The branch of what follows a set operation's last branch: its ORDER BY,
+/// LIMIT… belong to the whole, and see only the first branch's outputs.
+const TAIL: usize = usize::MAX;
+
+/// Each token's [`Scope`]. Only parentheses holding a query make one, not
+/// those of an expression, a function call or a list.
+fn scopes(toks: &[Tok<'_>], parens: &[Option<usize>], dialect: Dialect) -> Vec<Scope> {
+    const QUERY: &[&str] = &[
+        "select", "with", "values", "update", "insert", "delete", "merge", "table",
+    ];
+    let holds_query = |p: usize| {
+        let first = (p + 1..toks.len()).find(|&i| !is_punct(toks.get(i), "("));
+        first.is_some_and(|i| is_word(toks.get(i), QUERY))
+    };
+    let mut branches: HashMap<Option<usize>, usize> = HashMap::new();
+    (0..toks.len())
+        .map(|k| {
+            let mut paren = parens[k];
+            while let Some(p) = paren.filter(|&p| !holds_query(p)) {
+                paren = parens[p];
+            }
+            let branch = branches.entry(paren).or_default();
+            if parens[k] == paren && *branch != TAIL {
+                let t = toks.get(k);
+                if is_word(t, &["union", "intersect", "except"])
+                    || (dialect.is_snowflake() && is_word(t, &["minus"]))
+                {
+                    *branch += 1;
+                } else if *branch > 0 && is_word(t, &["order", "limit", "offset", "fetch"]) {
+                    *branch = TAIL;
+                }
+            }
+            Scope {
+                paren,
+                branch: *branch,
+            }
+        })
+        .collect()
+}
+
 /// One statement, analysed.
 struct Stmt<'a, 's> {
     /// Its tokens, comments dropped.
@@ -230,12 +278,18 @@ struct Stmt<'a, 's> {
     ctes: Vec<Cte>,
     /// `expr AS name` output columns: the name tokens.
     outputs: Vec<usize>,
+    /// Names declared some other way, that nothing resolves to: a derived
+    /// table's or a function's alias, an output alias without AS. They still
+    /// hide a name of an outer query.
+    others: Vec<usize>,
     /// Each token's innermost enclosing `(` (None: top level).
     parens: Vec<Option<usize>>,
+    scopes: Vec<Scope>,
     /// Each token's identity as a name: a quoted one exactly as spelled, a
     /// bare one folded (`x` and `"x"` are one name in Postgres, `"X"`
     /// another). Locals (aliases, CTEs, outputs) are matched by it.
     keys: Vec<String>,
+    dialect: Dialect,
 }
 
 impl<'a, 's> Stmt<'a, 's> {
@@ -243,54 +297,142 @@ impl<'a, 's> Stmt<'a, 's> {
         let (refs, ctes) = scope(&toks, cat);
         let keys = toks.iter().map(|t| name_key(sql, t, dialect)).collect();
         let parens = enclosing_parens(&toks);
-        let outputs = (1..toks.len())
-            .filter(|&k| {
-                is_word(toks.get(k - 1), &["as"])
-                    && is_name(toks.get(k))
-                    && !refs.iter().any(|r| r.alias_tok == Some(k))
-                    && !is_cast_type(&toks, &parens, k)
-            })
-            .collect();
-        Self {
+        let scopes = scopes(&toks, &parens, dialect);
+        let mut stmt = Self {
             toks,
             refs,
             ctes,
-            outputs,
+            outputs: Vec::new(),
+            others: Vec::new(),
             parens,
+            scopes,
             keys,
+            dialect,
+        };
+        let declared: Vec<usize> = (1..stmt.toks.len()).filter(|&k| stmt.declares(k)).collect();
+        for k in declared {
+            let output = is_word(stmt.toks.get(k - 1), &["as"])
+                && stmt.parens[k] == stmt.scopes[k].paren
+                && !is_punct(stmt.toks.get(k + 1), "(")
+                && !stmt.in_from(k);
+            if output {
+                stmt.outputs.push(k);
+            } else {
+                stmt.others.push(k);
+            }
         }
+        // `WITH users AS (SELECT … FROM users)`: the table, not the CTE.
+        // (Snowflake lets a CTE read itself without RECURSIVE: left unknown.)
+        for i in 0..stmt.refs.len() {
+            let r = &stmt.refs[i];
+            if r.cte
+                && !dialect.is_snowflake()
+                && stmt.ref_cte(r).is_none()
+                && let Some((schema, table)) = find_table(cat, std::slice::from_ref(&r.name))
+            {
+                let r = &mut stmt.refs[i];
+                (r.cte, r.schema, r.table) = (false, Some(schema), Some(table));
+            }
+        }
+        stmt
     }
 
-    /// How many query levels out from token `k` a reference made at the
-    /// scope `scope` (the `(` around it) is: 0 in `k`'s own parentheses,
-    /// 1 in the ones around those… None when `k` can't see it (another
-    /// subquery's, or a CTE body's).
-    fn reach(&self, k: usize, scope: Option<usize>) -> Option<usize> {
-        let mut at = self.parens[k];
+    /// Whether the name at `k` is declared there, by AS or by following a
+    /// value or a name (`count(*) n`, `(SELECT …) s`), and isn't a
+    /// reference's own or a CTE.
+    fn declares(&self, k: usize) -> bool {
+        let t = &self.toks;
+        let before = t.get(k - 1);
+        let by_as = is_word(before, &["as"]);
+        let after_paren = is_punct(before, ")");
+        is_name(t.get(k))
+            && (by_as
+                || after_paren
+                || is_punct(before, "]")
+                || is_name(before)
+                || before.is_some_and(|b| matches!(b.ty, TokType::Number | TokType::String))
+                || is_word(before, &["end", "null", "true", "false"]))
+            && !is_punct(t.get(k + 1), ".")
+            // `AS s(a, b)`, `(SELECT …) s(a, b)`; else a function call.
+            && (by_as || after_paren || !is_punct(t.get(k + 1), "("))
+            && !is_cast_type(t, &self.parens, k)
+            && !self.is_label(k)
+            && !self.ctes.iter().any(|c| c.tok == k)
+            && !self
+                .refs
+                .iter()
+                .any(|r| r.alias_tok == Some(k) || r.parts.contains(&k))
+    }
+
+    /// A word that only looks like a name: a named argument (`days => 1`),
+    /// `extract(day FROM …)`, a collation, a window or a constraint.
+    fn is_label(&self, k: usize) -> bool {
+        let t = &self.toks;
+        let (before, after) = (get(t, k as isize - 1), t.get(k + 1));
+        (is_punct(after, "=") && is_punct(t.get(k + 2), ">"))
+            || (is_punct(after, ":") && is_punct(t.get(k + 2), "="))
+            || (is_punct(before, "(") && is_word(after, &["from"]))
+            || is_word(before, &["collate", "constraint", "window", "over"])
+    }
+
+    /// How many queries out from token `k` the scope `scope` is: 0 its own,
+    /// 1 the one around it… None when `k` can't see it (another subquery, a
+    /// CTE's body, another branch of a UNION).
+    fn reach(&self, k: usize, scope: Scope) -> Option<usize> {
+        let mut at = self.scopes[k];
         let mut n = 0;
-        loop {
-            if at == scope {
-                return Some(n);
-            }
-            at = self.parens[at?];
+        while at != scope {
+            at = self.scopes[at.paren?];
             n += 1;
         }
+        Some(n)
     }
 
-    /// The statement's reference matching `pred` that token `k` sees: the
-    /// one of the innermost query around `k` (an inner alias shadows an
-    /// outer one).
-    fn visible(&self, k: usize, pred: impl Fn(&Ref<'s>) -> bool) -> Option<&Ref<'s>> {
+    /// How far out the reference `r` is from token `k` ([`Self::reach`]).
+    fn ref_reach(&self, k: usize, r: &Ref<'s>) -> Option<usize> {
+        self.reach(k, self.scopes[*r.parts.first()?])
+    }
+
+    /// The reference matching `pred` that token `k` sees, and how far out:
+    /// the innermost query's (an inner name shadows an outer one).
+    fn visible(&self, k: usize, pred: impl Fn(&Ref<'s>) -> bool) -> Option<(usize, &Ref<'s>)> {
         self.refs
             .iter()
             .filter(|r| pred(r))
-            .filter_map(|r| Some((self.reach(k, self.parens[*r.parts.first()?])?, r)))
+            .filter_map(|r| Some((self.ref_reach(k, r)?, r)))
             .min_by_key(|(n, _)| *n)
-            .map(|(_, r)| r)
+    }
+
+    /// The FROM item the name at `k` stands for: the innermost one with that
+    /// alias, or that name and no alias. None when something unknown of that
+    /// name hides it ([`Self::hidden`]).
+    fn source(&self, k: usize, qualifier: bool) -> Option<&Ref<'s>> {
+        let (n, r) = self.named(k)?;
+        (!self.hidden(k, n, qualifier)).then_some(r)
+    }
+
+    /// The innermost FROM item called like token `k`, and how far out it is.
+    fn named(&self, k: usize) -> Option<(usize, &Ref<'s>)> {
+        let name = self.name(k);
+        self.visible(k, |r| match r.alias_tok {
+            Some(a) => self.same(a, k),
+            None if r.cte => r.parts.last().is_some_and(|&p| self.same(p, k)),
+            None => r.name == name,
+        })
+    }
+
+    /// Whether one of the `others` called like token `k` is at most `n`
+    /// queries out. An output alias doesn't hide a name from a qualifier.
+    fn hidden(&self, k: usize, n: usize, qualifier: bool) -> bool {
+        self.others.iter().any(|&o| {
+            self.same(o, k)
+                && (!qualifier || self.in_from(o))
+                && self.reach(k, self.scopes[o]).is_some_and(|m| m <= n)
+        })
     }
 
     /// The clause token `k` is in, in its own query: `select`, `where`,
-    /// `order`… (the last clause keyword before it at its level).
+    /// `order`… (the last clause keyword before it at that query's level).
     fn clause(&self, k: usize) -> Option<&str> {
         const CLAUSES: &[&str] = &[
             "select",
@@ -311,20 +453,51 @@ impl<'a, 's> Stmt<'a, 's> {
         ];
         (0..k)
             .rev()
-            .find(|&i| self.parens[i] == self.parens[k] && is_word(self.toks.get(i), CLAUSES))
+            .find(|&i| {
+                self.parens[i] == self.scopes[k].paren
+                    && is_word(self.toks.get(i), CLAUSES)
+                    // DISTINCT ON (…), IS DISTINCT FROM, WITHIN GROUP (…)
+                    && !is_word(get(&self.toks, i as isize - 1), &["distinct", "within"])
+            })
             .map(|i| self.toks[i].name.as_ref())
+    }
+
+    fn in_from(&self, k: usize) -> bool {
+        matches!(self.clause(k), Some("from" | "join" | "on"))
     }
 
     /// Whether the bare name at `k` may be the output column `o`: in the
     /// ORDER BY, GROUP BY, HAVING or QUALIFY of the same query (not in the
     /// expression that defines it, nor WHERE).
     fn sees_output(&self, k: usize, o: usize) -> bool {
-        self.parens[k] == self.parens[o]
-            && k > o
+        let (at, of) = (self.scopes[k], self.scopes[o]);
+        at.paren == of.paren
+            && (at.branch == of.branch || (at.branch == TAIL && of.branch == 0))
             && matches!(
                 self.clause(k),
                 Some("group" | "having" | "order" | "qualify")
             )
+    }
+
+    /// Whether the name at `k` is a whole ORDER BY item (parentheses aside):
+    /// in an expression, Postgres only reads input columns.
+    fn whole_item(&self, k: usize) -> bool {
+        const AFTER: &[&str] = &[
+            "asc", "desc", "nulls", "using", "limit", "offset", "fetch", "for",
+        ];
+        let t = &self.toks;
+        let (mut a, mut b) = (k, k + 1);
+        while a > 0 && is_punct(t.get(a - 1), "(") && is_punct(t.get(b), ")") {
+            (a, b) = (a - 1, b + 1);
+        }
+        let before = get(t, a as isize - 1);
+        let after = t.get(b);
+        self.parens[a] == self.scopes[k].paren
+            && (is_word(before, &["by"]) || is_punct(before, ","))
+            && (after.is_none()
+                || is_punct(after, ",")
+                || is_punct(after, ")")
+                || is_word(after, AFTER))
     }
 
     fn name(&self, k: usize) -> &str {
@@ -362,20 +535,40 @@ impl<'a, 's> Stmt<'a, 's> {
     fn cte_at(&self, k: usize) -> Option<&Cte> {
         self.ctes
             .iter()
-            .filter(|c| self.same(c.tok, k))
-            .filter_map(|c| Some((self.reach(k, self.parens[c.tok])?, c)))
+            .filter(|c| self.same(c.tok, k) && self.after_cte(c, k))
+            .filter_map(|c| {
+                let with = self.scopes[c.tok].paren;
+                let mut at = self.scopes[k].paren;
+                let mut n = 0;
+                while at != with {
+                    at = self.scopes[at?].paren;
+                    n += 1;
+                }
+                Some((n, c))
+            })
             .min_by_key(|(n, _)| *n)
             .map(|(_, c)| c)
+    }
+
+    /// Whether `c` is declared by token `k`: after its body, or anywhere in
+    /// a WITH RECURSIVE.
+    fn after_cte(&self, c: &Cte, k: usize) -> bool {
+        let t = &self.toks;
+        let recursive = (0..c.tok)
+            .rev()
+            .find(|&i| self.parens[i] == self.parens[c.tok] && is_word(t.get(i), &["with"]))
+            .is_some_and(|i| is_word(t.get(i + 1), &["recursive"]));
+        recursive
+            || (c.tok..t.len())
+                .find(|&i| self.parens[i] == self.parens[c.tok] && is_word(t.get(i), &["as"]))
+                .and_then(|i| (i..t.len()).find(|&i| is_punct(t.get(i), "(")))
+                .and_then(|open| closing_paren(t, open))
+                .is_some_and(|close| k > close)
     }
 
     /// The CTE a reference to one reads.
     fn ref_cte(&self, r: &Ref<'s>) -> Option<&Cte> {
         self.cte_at(*r.parts.last()?)
-    }
-
-    /// The alias spelled like token `k` that `k` sees.
-    fn alias_at(&self, k: usize) -> Option<&Ref<'s>> {
-        self.visible(k, |r| r.alias_tok.is_some_and(|a| self.same(a, k)))
     }
 
     /// What a qualifier (`o` of `o.id`, `public.orders` of
@@ -384,23 +577,21 @@ impl<'a, 's> Stmt<'a, 's> {
     fn qualifier(&self, q: &[usize], k: usize) -> Option<Qual<'s>> {
         match *q {
             [q] => {
-                if let Some(r) = self.alias_at(q) {
-                    return Some(Qual::Alias {
-                        tok: r.alias_tok?,
+                let r = self.source(q, true)?;
+                let cte = || self.ref_cte(r).map(|c| c.tok);
+                match r.alias_tok {
+                    Some(tok) => Some(Qual::Alias {
+                        tok,
                         table: table_of(r),
-                        cte: r.cte.then(|| self.ref_cte(r).map(|c| c.tok)).flatten(),
-                    });
+                        cte: if r.cte { cte() } else { None },
+                    }),
+                    None if r.cte => cte().map(Qual::Cte),
+                    None => table_of(r).map(|(s, t)| Qual::Table(s, t)),
                 }
-                if let Some(c) = self.cte_at(q) {
-                    return Some(Qual::Cte(c.tok));
-                }
-                let name = self.name(q);
-                let r = self.visible(k, |r| r.alias.is_none() && r.name == name && !r.cte)?;
-                table_of(r).map(|(s, t)| Qual::Table(s, t))
             }
             [s, q] => {
                 let (s, name) = (self.name(s), self.name(q));
-                let r = self.visible(k, |r| {
+                let (_, r) = self.visible(k, |r| {
                     r.alias.is_none()
                         && r.name == name
                         && r.schema.is_some_and(|x| x.to_lowercase() == s)
@@ -446,16 +637,23 @@ impl<'a, 's> Stmt<'a, 's> {
             }
         }
         let (a, b) = self.chain(k);
-        // A function call, a type after `::` or in CAST(x AS type).
+        // A function call, a type after `::` or in CAST(x AS type), a field
+        // of `(row).field`.
+        let before = get(&self.toks, a as isize - 1);
         if is_punct(self.toks.get(b + 1), "(")
-            || is_punct(get(&self.toks, a as isize - 1), ":")
+            || is_punct(before, ":")
+            || is_punct(before, ".")
             || is_cast_type(&self.toks, &self.parens, a)
+            || self.is_label(k)
+            || self.others.contains(&k)
         {
             return None;
         }
         let parts: Vec<usize> = (a..=b).step_by(2).collect();
         let i = (k - a) / 2;
-        let last = parts.len() - 1;
+        // `x.*`: every name is a qualifier.
+        let star = is_punct(self.toks.get(b + 1), ".");
+        let last = parts.len() - usize::from(!star);
         if last == 0 {
             if !is_name(Some(t)) {
                 return None;
@@ -510,41 +708,106 @@ impl<'a, 's> Stmt<'a, 's> {
     /// may be a column nobody knows, and it is left unresolved.
     fn bare(&self, k: usize) -> Option<Target> {
         let name = self.name(k);
+        let ordering = self.clause(k) == Some("order");
         let output = self
             .outputs
             .iter()
             .copied()
             .find(|&o| self.same(o, k) && self.sees_output(k, o));
-        if let Some(o) = output.filter(|_| self.clause(k) == Some("order")) {
+        if let Some(o) = output.filter(|_| ordering && self.whole_item(k)) {
             return Some(self.local(LocalKind::Output, o));
         }
-        let mut seen: Vec<_> = self
+        // How far out the nearest FROM item with unknown columns is.
+        let unknown = self
             .refs
             .iter()
-            .filter_map(|r| Some((self.reach(k, self.parens[*r.parts.first()?])?, r)))
-            .collect();
-        seen.sort_by_key(|(n, _)| *n);
-        if let Some(column) = seen
+            .filter(|r| r.table.is_none())
+            .filter_map(|r| self.ref_reach(k, r))
+            .chain(
+                self.others
+                    .iter()
+                    .filter(|&&o| self.in_from(o))
+                    .filter_map(|&o| self.reach(k, self.scopes[o])),
+            )
+            .min();
+        let column = self
+            .refs
             .iter()
-            .filter_map(|(_, r)| table_of(r))
-            .find_map(|(s, t)| column_target(s, t, name))
-        {
-            return Some(column);
+            .filter_map(|r| {
+                let (s, t) = table_of(r)?;
+                Some((self.ref_reach(k, r)?, column_target(s, t, name)?))
+            })
+            .min_by_key(|(n, _)| *n);
+        if let Some((n, column)) = column {
+            // A nearer item may have the column; and in an ORDER BY
+            // expression, only Postgres is sure to prefer the input column.
+            let sure = unknown.is_none_or(|u| n <= u)
+                && !(ordering && output.is_some() && self.dialect.is_snowflake());
+            return sure.then_some(column);
         }
-        if seen.iter().any(|(_, r)| r.table.is_none()) {
+        if unknown.is_some() {
             return None;
         }
         if let Some(o) = output {
             return Some(self.local(LocalKind::Output, o));
         }
-        if let Some(r) = self.alias_at(k) {
-            return Some(self.local(LocalKind::Alias, r.alias_tok?));
+        let r = self.source(k, false)?;
+        match r.alias_tok {
+            Some(a) => Some(self.local(LocalKind::Alias, a)),
+            None => self.ref_target(r),
         }
-        if let Some(c) = self.cte_at(k) {
-            return Some(self.local(LocalKind::Cte, c.tok));
+    }
+
+    /// Whether the name at `k`, spelled like a local `kind` but not resolved
+    /// to it, might still be it: a rename that left it out could break the
+    /// statement.
+    fn may_be(&self, k: usize, kind: LocalKind) -> bool {
+        let t = &self.toks;
+        if !is_name(t.get(k)) || self.is_label(k) || self.others.contains(&k) {
+            return false;
         }
-        let r = self.visible(k, |r| r.alias.is_none() && r.name == name && !r.cte)?;
-        self.ref_target(r)
+        if let Some(r) = self.refs.iter().find(|r| r.parts.contains(&k)) {
+            // Snowflake: a CTE that may read itself.
+            return kind == LocalKind::Cte
+                && r.cte
+                && self.ref_cte(r).is_none()
+                && self.dialect.is_snowflake();
+        }
+        let resolved = self.target(k, true);
+        if kind == LocalKind::Output {
+            // JOIN … USING (id) joins on both sides' column.
+            let using = self.parens[k].is_some_and(|p| is_word(get(t, p as isize - 1), &["using"]));
+            if using {
+                return true;
+            }
+        }
+        let (a, b) = self.chain(k);
+        let before = get(t, a as isize - 1);
+        let path = is_punct(before, ":")
+            && (self.dialect.is_snowflake() || is_punct(get(t, a as isize - 2), ":"));
+        if resolved.is_some()
+            || path
+            || is_punct(t.get(b + 1), "(")
+            || is_cast_type(t, &self.parens, a)
+        {
+            return false;
+        }
+        let dotted = is_punct(get(t, k as isize - 1), ".");
+        match kind {
+            LocalKind::Alias | LocalKind::Cte => {
+                // A nearer derived table's or function's alias: not it.
+                !dotted && !self.named(k).is_some_and(|(n, _)| self.hidden(k, n, true))
+            }
+            LocalKind::Output => {
+                // `x.v` of a known table is that table's (or an error).
+                let parts: Vec<usize> = (a..k).step_by(2).collect();
+                !is_punct(t.get(k + 1), ".")
+                    && !matches!(
+                        self.qualifier(&parts, k),
+                        Some(Qual::Table(..) | Qual::Alias { table: Some(_), .. })
+                    )
+            }
+        }
     }
 }
 
@@ -751,7 +1014,9 @@ pub fn usages_at(
 
 /// Every occurrence of the alias, CTE or output column at `pos` in its
 /// statement (declaration included), for renaming it in place. None when the
-/// name at `pos` isn't one.
+/// name at `pos` isn't one, or when the statement has the same name somewhere
+/// it can't tell apart (a CTE's output read through the CTE, a column of a
+/// table that isn't loaded): renaming only some would break the query.
 pub fn rename_ranges(
     sql: &str,
     pos: usize,
@@ -761,15 +1026,23 @@ pub fn rename_ranges(
     let cat = catalog(schemas, opts);
     let toks = lex_in(sql, opts.dialect);
     let (stmt, k) = at(sql, &toks, pos, &cat, opts.dialect)?;
-    let target @ Target::Local { .. } = stmt.target(k, true)? else {
+    let target = stmt.target(k, true)?;
+    let Target::Local { kind, .. } = target else {
         return None;
     };
-    Some(
-        (0..stmt.toks.len())
-            .filter(|&i| stmt.target(i, true).as_ref() == Some(&target))
-            .map(|i| range(&stmt.toks[i]))
-            .collect(),
-    )
+    // NATURAL JOIN joins on output names without naming them.
+    if kind == LocalKind::Output && stmt.toks.iter().any(|t| is_word(Some(t), &["natural"])) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for i in 0..stmt.toks.len() {
+        if stmt.target(i, true).as_ref() == Some(&target) {
+            out.push(range(&stmt.toks[i]));
+        } else if stmt.same(i, k) && stmt.may_be(i, kind) {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 // --- warnings ---------------------------------------------------------------

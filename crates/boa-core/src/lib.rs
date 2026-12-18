@@ -12,6 +12,7 @@ pub mod connections;
 pub mod edits;
 pub mod error;
 pub mod explain;
+pub mod find;
 pub mod grid;
 pub mod history;
 pub mod model;

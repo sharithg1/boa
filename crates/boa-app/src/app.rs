@@ -472,6 +472,16 @@ pub fn open_theme_picker(cx: &mut App) {
     with_main_root(cx, |root, window, cx| root.open_theme_picker(window, cx));
 }
 
+/// A ⌘K palette console command (Find in Console…): once the palette has
+/// closed, the active tab's editor gets the focus and `action` (nothing
+/// happens on a table tab: no console handles it).
+pub fn dispatch_to_console(action: Box<dyn gpui::Action>, cx: &mut App) {
+    with_main_root(cx, move |root, window, cx| {
+        root.focus_editor(window, cx);
+        window.dispatch_action(action, cx);
+    });
+}
+
 /// Help → What's New, the ⌘K palette's "What's New": the running version's
 /// notes in the main window's card, bringing the window up from About.
 pub fn show_whats_new(cx: &mut App) {

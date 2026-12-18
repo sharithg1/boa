@@ -736,6 +736,7 @@ dependencies = [
  "native-tls",
  "postgres-native-tls",
  "redis",
+ "regex",
  "rusqlite",
  "semver",
  "serde",
